@@ -113,6 +113,6 @@ Return ONLY valid JSON with keys diagnosis, root_cause, suggested_fixes. Each su
         )
         val GITHUB_TOKEN = Regex("(?i)\\b(gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})\\b")
         val AWS_KEY = Regex("AKIA[0-9A-Z]{16}")
-        val BEARER_TOKEN = Regex("(?i)Bearer\\s+[A-Za-z0-9._\\-]{20,}")
+        val BEARER_TOKEN = Regex("(?i)Bearer\\s+[A-Za-z0-9._-]{20,}")
     }
 }
