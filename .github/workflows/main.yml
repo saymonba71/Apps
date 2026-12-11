@@ -1,5 +1,5 @@
 
-name: Extract Android Project ZIP
+name: Extract Android Project
 
 on:
   workflow_dispatch:
@@ -15,32 +15,50 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Check ZIP File
+      - name: Extract ZIP to Repository Root
         run: |
           ZIP="SMFTA_Apps_Build_v2.1.0_REBUILT.zip"
+          TEMP_DIR="/tmp/android_project"
 
           if [ ! -f "$ZIP" ]; then
-            echo "ZIP file not found: $ZIP"
+            echo "ZIP file not found!"
             exit 1
           fi
 
           unzip -t "$ZIP"
+          rm -rf "$TEMP_DIR"
+          mkdir -p "$TEMP_DIR"
 
-      - name: Extract Project
-        run: |
-          mkdir -p project
-          unzip -o "SMFTA_Apps_Build_v2.1.0_REBUILT.zip" -d project/
+          unzip -o "$ZIP" -d "$TEMP_DIR"
 
-      - name: Save Extracted Files
+          rsync -a \
+            --exclude='.github/' \
+            --exclude='.git/' \
+            "$TEMP_DIR/" ./
+
+          if [ ! -f "settings.gradle" ] && [ ! -f "settings.gradle.kts" ]; then
+            echo "Gradle settings file missing!"
+            exit 1
+          fi
+
+          if [ -f "gradlew" ]; then
+            chmod +x gradlew
+          fi
+
+          rm -rf "$TEMP_DIR"
+          rm -rf project
+          rm -f "$ZIP"
+
+      - name: Commit Extracted Project
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-          git add project/
+          git add -A
 
-          if git diff --cached --quiet; then
-            echo "No new extracted files."
-          else
-            git commit -m "Extract Android project ZIP"
+          if ! git diff --cached --quiet; then
+            git commit -m "Extract Android project to repository root"
             git push origin main
+          else
+            echo "No changes to commit."
           fi
