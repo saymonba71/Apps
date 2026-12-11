@@ -77,10 +77,27 @@ class ProjectImportEngine(private val context: Context) {
                 entry = zis.nextEntry
             }
         }
-        require(File(root, "settings.gradle.kts").isFile && File(root, "app/build.gradle.kts").isFile) {
-            "Generated archive is missing required Gradle project files."
+        require(entryCount > 0) {
+            "Generated archive is empty."
         }
-        return root
+        return resolveProjectRoot(root)
+    }
+
+    private fun resolveProjectRoot(extractedDir: File): File {
+        fun looksLikeRoot(dir: File): Boolean =
+            File(dir, "settings.gradle.kts").isFile ||
+                File(dir, "settings.gradle").isFile ||
+                File(dir, "build.gradle.kts").isFile ||
+                File(dir, "build.gradle").isFile ||
+                File(dir, "index.html").isFile
+
+        if (looksLikeRoot(extractedDir)) return extractedDir
+        val children = extractedDir.listFiles()?.filter { !it.name.startsWith("__MACOSX") }.orEmpty()
+        if (children.size == 1 && children[0].isDirectory) {
+            val nested = children[0]
+            if (looksLikeRoot(nested) || File(nested, "android").isDirectory) return nested
+        }
+        return extractedDir
     }
 
     fun importFromUri(uri: Uri, expectedType: String? = null): Result<ImportResult> {
@@ -136,6 +153,7 @@ class ProjectImportEngine(private val context: Context) {
             var detectedPackage = "com.smfta.${fileName.substringBeforeLast('.').lowercase().replace(Regex("[^a-z0-9]"), "")}"
             var summary = ""
 
+            var resolvedLocalPath = destFile.absolutePath
             if (ext == "zip") {
                 val extractedDir = File(projectsRoot, "extracted").apply { mkdirs() }
                 val canonicalRoot = extractedDir.canonicalPath
@@ -186,6 +204,7 @@ class ProjectImportEngine(private val context: Context) {
                         entry = zis.nextEntry
                     }
                 }
+                resolvedLocalPath = resolveProjectRoot(extractedDir).absolutePath
                 summary = when {
                     isGradle -> "Detected Android Gradle project."
                     isHtml -> "Detected HTML web project."
@@ -208,7 +227,7 @@ class ProjectImportEngine(private val context: Context) {
                 name = safeFileName.substringBeforeLast('.'),
                 sourceType = ext,
                 packageName = detectedPackage,
-                localPath = destFile.absolutePath,
+                localPath = resolvedLocalPath,
                 isGradleProject = isGradle,
                 isHtmlProject = isHtml,
                 sizeBytes = totalBytes,

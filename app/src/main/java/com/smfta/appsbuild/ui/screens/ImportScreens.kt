@@ -232,7 +232,7 @@ fun WebsiteToApkScreen(vm: MainViewModel, onBack: () -> Unit, onNavigate: (Strin
                     enabled = !ui.isBusy && websiteUrl.isNotBlank() && appName.isNotBlank(),
                     accentStart = EmeraldGreen,
                     accentEnd = CyanBlue,
-                    onClick = { vm.convertWebToApk(appName, packageName, websiteUrl) { onNavigate("build_config") } },
+                    onClick = { vm.convertWebToApk(appName, packageName, websiteUrl) },
                     modifier = Modifier.fillMaxWidth()
                 )
             }
@@ -247,8 +247,10 @@ fun WebsiteToApkScreen(vm: MainViewModel, onBack: () -> Unit, onNavigate: (Strin
                         Text("Target: ${ui.selectedRepo?.full_name} • ${ui.selectedBranch}", fontSize = 12.sp, color = TextSecondary)
                         GradientButton("Push Android Project to GitHub", enabled = !ui.isBusy, onClick = { vm.pushSelectedProjectToGitHub() }, modifier = Modifier.fillMaxWidth())
                     }
-                    if (ui.statusMessage.isNotBlank()) Text(ui.statusMessage, color = EmeraldGreen, fontSize = 12.sp)
-                    if (ui.errorMessage.isNotBlank()) Text(ui.errorMessage, color = CrimsonError, fontSize = 12.sp)
+                    Spacer(Modifier.height(6.dp))
+                    OutlinedButton(onClick = { onNavigate("build_config") }, modifier = Modifier.fillMaxWidth()) {
+                        Text("Configure & Trigger Build", color = NeonOrange)
+                    }
                 }
             }
             OutlinedButton(onClick = { onNavigate("import_html") }, modifier = Modifier.fillMaxWidth()) {

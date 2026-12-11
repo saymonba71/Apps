@@ -164,7 +164,8 @@ fun AiFixerScreen(vm: MainViewModel, onBack: () -> Unit, onNavigate: (String) ->
                         Spacer(Modifier.height(10.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             GradientButton(
-                                text = "Apply Fix",
+                                text = if (ui.isBusy) "Applying..." else "Apply Fix",
+                                enabled = !ui.isBusy,
                                 accentStart = EmeraldGreen,
                                 accentEnd = CyanBlue,
                                 onClick = { vm.applyAiPatch(fix.file_path, fix.original_snippet, fix.fixed_snippet) },
@@ -235,9 +236,29 @@ fun AiProviderSettingsScreen(vm: MainViewModel, onBack: () -> Unit) {
                     Text("Add AI Provider", style = MaterialTheme.typography.titleMedium)
                     OutlinedTextField(value = providerName, onValueChange = { providerName = it }, label = { Text("Provider Profile Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     Spacer(Modifier.height(6.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf("gemini", "groq", "openrouter", "openai", "custom").forEach { p ->
-                            FilterChip(selected = provider == p, onClick = { provider = p }, label = { Text(p) })
+                    val defaultModels = mapOf(
+                        "gemini" to "gemini-2.5-flash",
+                        "groq" to "llama-3.3-70b-versatile",
+                        "openrouter" to "openai/gpt-4o-mini",
+                        "openai" to "gpt-4o-mini",
+                        "custom" to model.ifBlank { "gpt-4o-mini" }
+                    )
+                    androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(listOf("gemini", "groq", "openrouter", "openai", "custom")) { p ->
+                            FilterChip(
+                                selected = provider == p,
+                                onClick = {
+                                    provider = p
+                                    if (p != "custom") endpoint = ""
+                                    if (model.isBlank() || model in defaultModels.values) {
+                                        model = defaultModels[p] ?: model
+                                    }
+                                    if (providerName.startsWith("Primary ")) {
+                                        providerName = "Primary ${p.replaceFirstChar { it.uppercase() }}"
+                                    }
+                                },
+                                label = { Text(p) }
+                            )
                         }
                     }
                     Spacer(Modifier.height(8.dp))
@@ -292,9 +313,11 @@ fun LivePreviewScreen(vm: MainViewModel, onBack: () -> Unit) {
             } else if (project.isHtmlProject) {
                 StatusBadge("HTML WebView Preview (Not a Native Android App)", EmeraldGreen)
                 val htmlFile = File(project.localPath).let { f ->
-                    if (f.extension.equals("zip", true)) {
-                        File(f.parentFile, "extracted/index.html")
-                    } else f
+                    when {
+                        f.isDirectory -> File(f, "index.html")
+                        f.extension.equals("zip", true) -> File(f.parentFile, "extracted/index.html")
+                        else -> f
+                    }
                 }
                 if (htmlFile.exists()) {
                     AndroidView(

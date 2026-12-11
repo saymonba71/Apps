@@ -199,27 +199,6 @@ fun OverviewDashboardScreen(
             }
         }
 
-        // First-run setup guidance
-        if (settings.githubUsername.isBlank()) {
-            item {
-                NeonGlowCard(glowColor = AmberWarning, onClick = { onNavigate("github_connect") }, modifier = Modifier.fillMaxWidth()) {
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                        Icon(Icons.Default.Link, contentDescription = null, tint = AmberWarning, modifier = Modifier.size(26.dp))
-                        Spacer(Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Connect GitHub to build APKs", style = MaterialTheme.typography.titleMedium)
-                            Text(
-                                "Builds run in your own GitHub repository with GitHub Actions. Add a fine-grained token with Contents and Actions read/write access to enable real APK/AAB builds.",
-                                fontSize = 12.sp,
-                                color = TextSecondary
-                            )
-                        }
-                        CircularArrowButton(AmberWarning)
-                    }
-                }
-            }
-        }
-
         // 1. Project Summary
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {

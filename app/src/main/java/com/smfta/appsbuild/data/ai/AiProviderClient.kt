@@ -10,21 +10,31 @@ import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
 /** Direct-to-provider AI transport. API keys are sent only to the selected provider. */
-class AiProviderClient {
-    private val http = OkHttpClient.Builder()
+class AiProviderClient(
+    private val http: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(25, TimeUnit.SECONDS)
         .readTimeout(120, TimeUnit.SECONDS)
         .writeTimeout(30, TimeUnit.SECONDS)
-        .build()
-
+        .build(),
+    private val allowLoopbackForTest: Boolean = false
+) {
     data class Config(val provider: String, val endpoint: String, val model: String, val apiKey: String)
 
-    fun complete(config: Config, prompt: String, system: String = "You are a senior Android build engineer. Be precise and never invent source code."): String {
+    fun complete(
+        config: Config,
+        prompt: String,
+        system: String = "You are a senior Android build engineer. Be precise and never invent source code.",
+        expectJson: Boolean = false
+    ): String {
         require(config.apiKey.isNotBlank()) { "AI API key is missing. Add your own provider key in AI Provider Settings." }
         require(config.model.isNotBlank()) { "AI model name is required." }
         val provider = config.provider.lowercase()
         if (provider == "custom") require(config.endpoint.isNotBlank()) { "Custom provider requires an HTTPS OpenAI-compatible base endpoint." }
-        if (config.endpoint.isNotBlank()) require(config.endpoint.startsWith("https://", true)) { "Custom AI endpoint must use HTTPS." }
+        if (config.endpoint.isNotBlank()) {
+            val isHttps = config.endpoint.startsWith("https://", true)
+            val isLoopback = allowLoopbackForTest && (config.endpoint.startsWith("http://127.0.0.1") || config.endpoint.startsWith("http://localhost"))
+            require(isHttps || isLoopback) { "Custom AI endpoint must use HTTPS." }
+        }
         val url: String
         val body: JSONObject
         val request = Request.Builder()
@@ -34,9 +44,11 @@ class AiProviderClient {
                 val endpoint = "$base/models/${config.model}:generateContent".toHttpUrlOrNull()
                     ?: error("Invalid AI endpoint URL: $base")
                 url = endpoint.newBuilder().addQueryParameter("key", config.apiKey).build().toString()
+                val genConfig = JSONObject().put("temperature", 0.2).put("maxOutputTokens", 8192)
+                if (expectJson) genConfig.put("responseMimeType", "application/json")
                 body = JSONObject().put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", system))))
                     .put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", prompt)))))
-                    .put("generationConfig", JSONObject().put("temperature", 0.2).put("maxOutputTokens", 8192))
+                    .put("generationConfig", genConfig)
                 request.header("x-goog-api-client", "smfta-apps-build")
             }
             else -> {
@@ -70,10 +82,17 @@ class AiProviderClient {
             }
             val json = JSONObject(raw)
             return if (provider.contains("gemini")) {
-                json.optJSONArray("candidates")?.optJSONObject(0)?.optJSONObject("content")?.optJSONArray("parts")?.optJSONObject(0)?.optString("text")
+                val parts = json.optJSONArray("candidates")?.optJSONObject(0)?.optJSONObject("content")?.optJSONArray("parts")
                     ?: error("Provider returned no text content.")
+                val text = (0 until parts.length())
+                    .mapNotNull { i -> parts.optJSONObject(i) }
+                    .filter { !it.optBoolean("thought", false) }
+                    .mapNotNull { it.optString("text").takeIf { t -> t.isNotBlank() } }
+                    .joinToString("\n")
+                text.takeIf { it.isNotBlank() } ?: error("Provider returned no text content.")
             } else {
                 json.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")?.optString("content")
+                    ?.takeIf { it.isNotBlank() }
                     ?: error("Provider returned no completion content.")
             }
         }
@@ -92,9 +111,27 @@ SOURCE CONTENT:
 $safeSource
 
 Return ONLY valid JSON with keys diagnosis, root_cause, suggested_fixes. Each suggested_fixes item must contain file_path, original_snippet, fixed_snippet, explanation. Only propose exact changes supported by supplied source; if source is insufficient, return an empty suggested_fixes array and state what is missing."""
-        val raw = complete(config, prompt, "You are a cautious senior Android engineer. Never fabricate file contents or line numbers. Output strict JSON only.")
-        val clean = raw.trim().removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
-        return JSONObject(clean)
+        val raw = complete(
+            config,
+            prompt,
+            "You are a cautious senior Android engineer. Never fabricate file contents or line numbers. Output strict JSON only.",
+            expectJson = true
+        )
+        return extractJsonObject(raw)
+    }
+
+    internal fun extractJsonObject(raw: String): JSONObject {
+        val trimmed = raw.trim()
+            .replace(Regex("^```[a-zA-Z]*\\s*"), "")
+            .replace(Regex("\\s*```$"), "")
+            .trim()
+        runCatching { return JSONObject(trimmed) }
+        val start = trimmed.indexOf('{')
+        val end = trimmed.lastIndexOf('}')
+        if (start in 0..<end) {
+            return JSONObject(trimmed.substring(start, end + 1))
+        }
+        error("AI provider did not return valid JSON analysis.")
     }
 
     private fun redactSecrets(input: String): String {
@@ -113,6 +150,6 @@ Return ONLY valid JSON with keys diagnosis, root_cause, suggested_fixes. Each su
         )
         val GITHUB_TOKEN = Regex("(?i)\\b(gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})\\b")
         val AWS_KEY = Regex("AKIA[0-9A-Z]{16}")
-        val BEARER_TOKEN = Regex("(?i)Bearer\\s+[A-Za-z0-9._-]{20,}")
+        val BEARER_TOKEN = Regex("(?i)Bearer\\s+[A-Za-z0-9._\\-]{20,}")
     }
 }

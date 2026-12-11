@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write  # needed to publish the latest-build release
+  contents: read
 
 concurrency:
   group: build-apk-${{ github.ref }}
@@ -22,16 +22,16 @@ jobs:
 
     steps:
       - name: Checkout source
-        uses: actions/checkout@v5
+        uses: actions/checkout@v4
 
       - name: Setup JDK 17
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
 
       - name: Setup Android SDK
-        uses: android-actions/setup-android@v3.2.0
+        uses: android-actions/setup-android@v3
         with:
           packages: "platforms;android-35 build-tools;35.0.0 platform-tools"
 
@@ -95,17 +95,6 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
-      - name: Inspect APK metadata
-        if: ${{ always() }}
-        shell: bash
-        run: |
-          set -uo pipefail
-          APK=$(find . -type f -name "*.apk" -not -path "./.git/*" | head -1)
-          if [ -z "$APK" ]; then echo "::warning title=No APK::nothing to inspect"; exit 0; fi
-          echo "::notice title=APK path::$(realpath "$APK") ($(stat -c%s "$APK") bytes, sha256=$(sha256sum "$APK" | cut -d' ' -f1))"
-          "$ANDROID_HOME/build-tools/35.0.0/aapt2" dump badging "$APK" 2>/dev/null | head -5 | while read -r l; do echo "::notice title=aapt2::$l"; done
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$APK" 2>&1 | head -6 | while read -r l; do echo "::notice title=apksigner::$l"; done
-
       - name: Report produced artifacts
         if: ${{ always() }}
         shell: bash
@@ -133,25 +122,3 @@ jobs:
           path: "**/*.apk"
           if-no-files-found: error
           retention-days: 30
-
-      # Manual runs from main publish a directly downloadable APK on the
-      # "latest-build" release so the APK can be installed without unzipping
-      # the Actions artifact.
-      - name: Publish APK to latest-build release
-        if: ${{ github.ref == 'refs/heads/main' && hashFiles('**/*.apk') != '' }}
-        shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          APK=$(find . -type f -name "*.apk" -not -path "./.git/*" | head -1)
-          VERSION=$(grep -m1 '^versionName=' gradle.properties 2>/dev/null | cut -d= -f2 || true)
-          VERSION=${VERSION:-2.2.0}
-          cp "$APK" "SMFTA-Apps-Build-$VERSION-debug.apk"
-          gh release delete latest-build --yes --cleanup-tag 2>/dev/null || true
-          gh release create latest-build "SMFTA-Apps-Build-$VERSION-debug.apk" \
-            --title "SMFTA Apps Build $VERSION (debug APK)" \
-            --notes "Signed debug APK built from commit ${{ github.sha }}.
-
-          Install: download the APK, allow installation from this source when Android asks, then open it. This is a debug build signed with the standard Android debug key." \
-            --prerelease

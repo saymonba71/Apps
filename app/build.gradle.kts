@@ -44,16 +44,11 @@ android {
     }
 
     signingConfigs {
-        getByName("debug") {
-            // Prefer a checked-in/shared debug keystore so every machine and CI runner
-            // signs debug APKs with the same key (allows in-place updates).
-            val sharedDebugStore = rootProject.file("debug.keystore")
-            if (sharedDebugStore.exists()) {
-                storeFile = sharedDebugStore
-                storePassword = "android"
-                keyAlias = "androiddebugkey"
-                keyPassword = "android"
-            }
+        create("debugConfig") {
+            storeFile = file("${rootDir}/debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
         }
         create("release") {
             // A release keystore can come from (in order):
@@ -64,7 +59,8 @@ android {
             val storeFromProperties = keystoreProperties?.getProperty("storeFile")
             val storeFileValue = when {
                 !storeFromProperties.isNullOrBlank() -> rootProject.file(storeFromProperties)
-                else -> file("release-keystore.jks")
+                file("release-keystore.jks").exists() -> file("release-keystore.jks")
+                else -> rootProject.file("release-keystore.jks")
             }
             if (storeFileValue.exists()) {
                 storeFile = storeFileValue
@@ -80,6 +76,7 @@ android {
 
     buildTypes {
         debug {
+            signingConfig = signingConfigs.getByName("debugConfig")
             isDebuggable = true
             applicationIdSuffix = ".debug"
             versionNameSuffix = "-debug"
@@ -92,8 +89,10 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            val releaseStore = file("release-keystore.jks")
-            val hasLocalKeystore = !keystoreProperties?.getProperty("storeFile").isNullOrBlank() && file(keystoreProperties?.getProperty("storeFile") ?: "").exists()
+            val releaseStore = file("release-keystore.jks").takeIf { it.exists() }
+                ?: rootProject.file("release-keystore.jks")
+            val hasLocalKeystore = !keystoreProperties?.getProperty("storeFile").isNullOrBlank() &&
+                rootProject.file(keystoreProperties?.getProperty("storeFile") ?: "").exists()
             if (releaseStore.exists() || hasLocalKeystore) {
                 signingConfig = signingConfigs.getByName("release")
             } else {

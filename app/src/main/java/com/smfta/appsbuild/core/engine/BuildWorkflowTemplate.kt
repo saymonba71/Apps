@@ -143,7 +143,7 @@ jobs:
             echo "versionName=${'$'}VERSION_NAME"
             echo "versionCode=${'$'}VERSION_CODE"
           } >> gradle.properties
-          chmod +x gradlew
+          [ -f gradlew ] && chmod +x gradlew || true
 
       - name: Decode release keystore
         if: ${'$'}{{ inputs.build_type != 'debug_apk' }}
@@ -163,6 +163,10 @@ jobs:
           umask 077
           printf '%s' "${'$'}KEYSTORE_B64" | base64 --decode > release-keystore.jks
           chmod 600 release-keystore.jks
+          if [ -d app ]; then
+            cp release-keystore.jks app/release-keystore.jks
+            chmod 600 app/release-keystore.jks
+          fi
 
       - name: Build debug APK
         if: ${'$'}{{ inputs.build_type == 'debug_apk' }}
@@ -225,5 +229,12 @@ jobs:
           path: ${'$'}{{ steps.collect.outputs.artifact_dir }}/*
           if-no-files-found: error
           retention-days: 14
+
+      - name: Clean signing material
+        if: ${'$'}{{ always() }}
+        shell: bash
+        working-directory: ${'$'}{{ steps.project.outputs.root }}
+        run: |
+          rm -f release-keystore.jks app/release-keystore.jks || true
 """.trimIndent()
 }

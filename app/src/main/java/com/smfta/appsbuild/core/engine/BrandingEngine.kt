@@ -69,8 +69,14 @@ class BrandingEngine(private val context: Context) {
 
         // 1. Update strings.xml
         val stringsFile = File(valuesDir, "strings.xml")
-        val safeName = cfg.appName.replace("&", "&amp;").replace("<", "&lt;")
-        val safeBrand = cfg.splashBrandingText.replace("&", "&amp;").replace("<", "&lt;")
+        fun escapeAndroidXml(raw: String): String = raw
+            .replace("&", "&amp;")
+            .replace("<", "&lt;")
+            .replace(">", "&gt;")
+            .replace("'", "\\'")
+            .replace("\"", "\\\"")
+        val safeName = escapeAndroidXml(cfg.appName)
+        val safeBrand = escapeAndroidXml(cfg.splashBrandingText)
         stringsFile.writeText(
             """
             <resources>
@@ -109,7 +115,12 @@ class BrandingEngine(private val context: Context) {
                 FileOutputStream(outPng).use { fos ->
                     scaled.compress(Bitmap.CompressFormat.PNG, 100, fos)
                 }
+                val roundPng = File(dir, "ic_launcher_round.png")
+                FileOutputStream(roundPng).use { fos ->
+                    scaled.compress(Bitmap.CompressFormat.PNG, 100, fos)
+                }
                 modified.add("app/src/main/res/$folder/ic_launcher.png")
+                modified.add("app/src/main/res/$folder/ic_launcher_round.png")
             }
 
             // Adaptive icon foreground + XML
@@ -119,16 +130,17 @@ class BrandingEngine(private val context: Context) {
             FileOutputStream(File(fgDir, "ic_launcher_foreground.png")).use { fos ->
                 fgScaled.compress(Bitmap.CompressFormat.PNG, 100, fos)
             }
-            File(anyDpi, "ic_launcher.xml").writeText(
-                """
+            val adaptiveXml = """
                 <?xml version="1.0" encoding="utf-8"?>
                 <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
                     <background android:drawable="@color/smfta_splash_bg" />
                     <foreground android:drawable="@drawable/ic_launcher_foreground" />
                 </adaptive-icon>
                 """.trimIndent()
-            )
+            File(anyDpi, "ic_launcher.xml").writeText(adaptiveXml)
+            File(anyDpi, "ic_launcher_round.xml").writeText(adaptiveXml)
             modified.add("app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml")
+            modified.add("app/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml")
         }
 
         // 4. Save splash logo if provided

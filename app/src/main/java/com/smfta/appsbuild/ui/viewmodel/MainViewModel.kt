@@ -97,6 +97,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val drive = GoogleDriveClient()
     private val workManager = WorkManager.getInstance(application)
     private var pollingJob: Job? = null
+    private var autoDiagnosedRunId: Long = -1L
 
     val settings: StateFlow<AppSettings> = settingsStore.settingsFlow.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AppSettings())
     val projects: StateFlow<List<ProjectEntity>> = db.projectDao().observeAll().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -107,6 +108,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val ui: StateFlow<UiState> = _ui.asStateFlow()
 
     init {
+        val existingKeystore = File(app.filesDir, "signing/release-keystore.jks")
+        if (existingKeystore.isFile) {
+            _ui.update { it.copy(signingKeystoreName = existingKeystore.name) }
+        }
         viewModelScope.launch {
             db.buildQueueDao().observeAll().collect { rows ->
                 _ui.update { it.copy(buildQueue = rows.mapIndexed { i, q -> q.toQueueDto(i + 1) }) }
@@ -167,7 +172,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _ui.update { it.copy(isBusy = false, inspectionReport = report) }
         }
     }
-    fun selectProject(project: ProjectEntity) { _ui.update { it.copy(selectedProject = project, buildAppName = project.name, buildPackageName = project.packageName) } }
+    fun selectProject(project: ProjectEntity) {
+        _ui.update { state ->
+            val clearStaleRepo = project.githubRepo.isNotBlank() && state.selectedRepo?.full_name != project.githubRepo
+            state.copy(
+                selectedProject = project,
+                selectedRepo = if (clearStaleRepo) null else state.selectedRepo,
+                selectedBranch = if (project.githubRepo.isNotBlank()) project.githubBranch.ifBlank { "main" } else state.selectedBranch,
+                buildAppName = project.name,
+                buildPackageName = project.packageName
+            )
+        }
+    }
     fun renameProject(id: String, newName: String) { viewModelScope.launch { db.projectDao().rename(id, newName) } }
     fun deleteProject(id: String) { viewModelScope.launch { db.projectDao().deleteById(id) } }
 
@@ -301,6 +317,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     if (_ui.value.repairBuildResult == "IN_PROGRESS") {
                         if (job.status == "SUCCESS") { _ui.update { it.copy(repairStage = "Verifying Repaired Artifact", repairBuildResult = "SUCCESS") }; verifyActiveBuild() }
                         else _ui.update { it.copy(repairStage = "Rebuild Failed", repairBuildResult = job.status, repairTestResult = "NOT_RUN") }
+                    } else if (job.status == "FAILURE" && _ui.value.aiAutoHealEnabled && logs.isNotBlank() && autoDiagnosedRunId != job.github_run_id) {
+                        autoDiagnosedRunId = job.github_run_id
+                        val hasAi = runCatching { aiConfig() }.isSuccess
+                        if (hasAi) {
+                            runAiAutoRepairWorkflow(logs, "", "")
+                        } else {
+                            _ui.update { it.copy(repairStage = "Build Failed • Configure AI Provider to Auto-Diagnose") }
+                        }
                     }
                 }
             }.onFailure { e -> _ui.update { it.copy(errorMessage = "GitHub refresh failed: ${githubError(e)}") } }
@@ -315,16 +339,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun refreshBuildHistory() {
         viewModelScope.launch {
             val token = runCatching { githubToken() }.getOrNull() ?: return@launch
-            db.buildDao().getAllOnce().filter { it.githubRunId > 0L }.forEach { record ->
-                runCatching {
-                    val (owner, repo) = repoParts(record.githubRepo)
-                    withContext(Dispatchers.IO) { github.run(auth(token), owner, repo, record.githubRunId) }
-                }.onSuccess { run ->
-                    val status = if (run.status == "completed") (run.conclusion ?: "failure").uppercase() else run.status.uppercase()
-                    val completed = runCatching { Instant.parse(run.updatedAt ?: "").toEpochMilli() }.getOrDefault(0L)
-                    db.buildDao().updateStatus(record.id, status, record.logs, record.errorSummary, completed)
+            db.buildDao().getAllOnce()
+                .filter { it.githubRunId > 0L && it.status !in setOf("SUCCESS", "FAILURE", "CANCELLED") }
+                .forEach { record ->
+                    runCatching {
+                        val (owner, repo) = repoParts(record.githubRepo)
+                        withContext(Dispatchers.IO) { github.run(auth(token), owner, repo, record.githubRunId) }
+                    }.onSuccess { run ->
+                        val status = if (run.status == "completed") (run.conclusion ?: "failure").uppercase() else run.status.uppercase()
+                        val completed = runCatching { Instant.parse(run.updatedAt ?: "").toEpochMilli() }.getOrDefault(0L)
+                        db.buildDao().updateStatus(record.id, status, record.logs, record.errorSummary, completed)
+                    }
                 }
-            }
         }
     }
 
@@ -511,7 +537,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     /** True when the workflow file is present on the selected repo's default/main branch, used for UI hints. */
     fun checkBuildWorkflow() {
-        val repoName = _ui.value.selectedRepo?.full_name ?: return
+        val repoName = _ui.value.selectedRepo?.full_name
+            ?: _ui.value.selectedProject?.githubRepo?.takeIf { it.isNotBlank() }
+            ?: return
         viewModelScope.launch {
             runCatching {
                 val token = githubToken(); val (owner, repo) = repoParts(repoName)
@@ -689,8 +717,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun applyBrandingToSelectedProject() {
         val project = _ui.value.selectedProject ?: run { _ui.update { it.copy(errorMessage = "Select a local project first.") }; return }
         viewModelScope.launch {
-            val root = File(project.localPath)
-            if (!root.isDirectory) { _ui.update { it.copy(errorMessage = "Branding can only edit a local project directory. GitHub-only repositories must be cloned/imported first.") }; return@launch }
+            val rawRoot = File(project.localPath)
+            if (!rawRoot.isDirectory) { _ui.update { it.copy(errorMessage = "Branding can only edit a local project directory. GitHub-only repositories must be cloned/imported first.") }; return@launch }
+            val root = File(rawRoot, "android").takeIf { it.isDirectory && !File(rawRoot, "app").isDirectory } ?: rawRoot
             withContext(Dispatchers.IO) { brandingEngine.applyBrandingToProject(root, _ui.value.brandingConfig) }
                 .onSuccess { files -> _ui.update { it.copy(statusMessage = "Updated ${files.size} project resource file(s).") } }
                 .onFailure { e -> _ui.update { it.copy(errorMessage = e.message ?: "Branding failed.") } }
@@ -729,7 +758,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }.onSuccess { (file, hash, result) ->
                 val current = _ui.value.activeArtifacts.firstOrNull()
                 if (current != null) db.artifactDao().upsert(ArtifactEntity(current.id, current.build_id, file.name, file.extension, current.download_url, file.absolutePath, file.length(), verified = result.verified, sha256 = hash, signingStatus = result.signing_status))
-                _ui.update { it.copy(isBusy = false, downloadedApkFile = file, verificationResult = result, activeArtifacts = it.activeArtifacts.map { a -> a.copy(name = file.name, sha256 = hash, verified = result.verified, signing_status = result.signing_status, size_bytes = file.length()) }, repairStage = if (it.repairBuildResult == "SUCCESS" && result.verified) "Completed" else if (it.repairBuildResult == "SUCCESS") "Artifact Verification Failed" else it.repairStage, repairFixedCount = if (it.repairBuildResult == "SUCCESS" && result.verified) it.repairErrorCount else it.repairFixedCount, repairRemainingCount = if (it.repairBuildResult == "SUCCESS" && result.verified) 0 else it.repairRemainingCount, repairTestResult = "NOT_RUN • Workflow did not run a unit-test task", statusMessage = result.reason, errorMessage = if (result.verified) "" else result.reason) }
+                _ui.update { it.copy(isBusy = false, downloadedApkFile = file, verificationResult = result, activeArtifacts = it.activeArtifacts.map { a -> a.copy(name = file.name, sha256 = hash, verified = result.verified, signing_status = result.signing_status, size_bytes = file.length()) }, repairStage = if (it.repairBuildResult == "SUCCESS" && result.verified) "Completed" else if (it.repairBuildResult == "SUCCESS") "Artifact Verification Failed" else it.repairStage, repairFixedCount = if (it.repairBuildResult == "SUCCESS" && result.verified) it.repairErrorCount else it.repairFixedCount, repairRemainingCount = if (it.repairBuildResult == "SUCCESS" && result.verified) 0 else it.repairRemainingCount, repairTestResult = if (it.repairBuildResult == "SUCCESS") "NOT_RUN • Workflow did not run a unit-test task" else it.repairTestResult, statusMessage = result.reason, errorMessage = if (result.verified) "" else result.reason) }
             }.onFailure { e -> _ui.update { it.copy(isBusy = false, errorMessage = e.message ?: "Artifact verification failed.") } }
         }
     }
@@ -917,6 +946,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private suspend fun fetchRemoteContentWithFallback(
+        bearer: String,
+        owner: String,
+        repo: String,
+        rawPath: String,
+        branch: String
+    ): Pair<String, GitHubContent> {
+        val normalized = rawPath.trim().trimStart('/')
+        return runCatching {
+            normalized to withContext(Dispatchers.IO) { github.content(bearer, owner, repo, normalized, branch) }
+        }.getOrElse { err ->
+            if (!normalized.startsWith("android/")) {
+                val prefixed = "android/$normalized"
+                prefixed to withContext(Dispatchers.IO) { github.content(bearer, owner, repo, prefixed, branch) }
+            } else throw err
+        }
+    }
+
     fun applyAiPatch(filePath: String, originalSnippet: String, fixedSnippet: String) {
         val repoName = _ui.value.selectedRepo?.full_name ?: _ui.value.selectedProject?.githubRepo.orEmpty()
         if (repoName.isBlank()) { _ui.update { it.copy(errorMessage = "Select a GitHub repository first.") }; return }
@@ -928,15 +975,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val ref = withContext(Dispatchers.IO) { github.branchRef(bearer, owner, repo, base) }
                 val branch = "smfta-ai-fix-${System.currentTimeMillis()}"
                 withContext(Dispatchers.IO) { github.createRef(bearer, owner, repo, GitHubCreateRefRequest("refs/heads/$branch", ref.`object`.sha)) }
-                val content = withContext(Dispatchers.IO) { github.content(bearer, owner, repo, filePath, branch) }
+                val (resolvedPath, content) = fetchRemoteContentWithFallback(bearer, owner, repo, filePath, branch)
                 require(content.encoding == "base64" && !content.content.isNullOrBlank()) { "GitHub did not return a Base64 file body. Patch was not applied." }
-                val original = String(Base64.decode(content.content.replace("\\n", ""), Base64.DEFAULT), Charsets.UTF_8)
+                val original = String(Base64.decode(content.content.replace("\n", "").replace("\r", ""), Base64.DEFAULT), Charsets.UTF_8)
                 require(original.contains(originalSnippet)) { "Original snippet does not exactly match the selected branch file. No change was committed." }
                 require(original.indexOf(originalSnippet) == original.lastIndexOf(originalSnippet)) { "Original snippet appears more than once. Refusing ambiguous patch." }
                 val updated = original.replace(originalSnippet, fixedSnippet)
                 val encoded = Base64.encodeToString(updated.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
-                val commit = withContext(Dispatchers.IO) { github.putContent(bearer, owner, repo, filePath, GitHubFileCommitRequest("SMFTA AI Fix: $filePath", encoded, content.sha, branch)) }
-                arrayOf(branch, commit.commit?.sha.orEmpty(), filePath, base)
+                val commit = withContext(Dispatchers.IO) { github.putContent(bearer, owner, repo, resolvedPath, GitHubFileCommitRequest("SMFTA AI Fix: $resolvedPath", encoded, content.sha, branch)) }
+                arrayOf(branch, commit.commit?.sha.orEmpty(), resolvedPath, base)
             }.onSuccess { result ->
                 val branch = result[0]; val sha = result[1]; val path = result[2]; val base = result[3]
                 db.repairPatchDao().upsert(RepairPatchEntity("fix_${UUID.randomUUID()}", repoName, base, branch, path, originalSnippet, fixedSnippet, sha))
@@ -959,7 +1006,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 require(patch.status == "APPLIED") { "Latest repair patch is already ${patch.status}." }
                 val token = githubToken(); val (owner, repo) = repoParts(patch.githubRepo); val bearer = auth(token)
                 val current = withContext(Dispatchers.IO) { github.content(bearer, owner, repo, patch.filePath, patch.repairBranch) }
-                val decoded = String(Base64.decode(current.content.orEmpty().replace("\n", ""), Base64.DEFAULT), Charsets.UTF_8)
+                val decoded = String(Base64.decode(current.content.orEmpty().replace("\n", "").replace("\r", ""), Base64.DEFAULT), Charsets.UTF_8)
                 require(decoded.contains(patch.fixedSnippet)) { "The patched snippet is no longer present. Refusing to overwrite later changes." }
                 require(decoded.indexOf(patch.fixedSnippet) == decoded.lastIndexOf(patch.fixedSnippet)) { "Patched snippet is ambiguous; manual rollback is required." }
                 val restored = decoded.replace(patch.fixedSnippet, patch.originalSnippet)
@@ -980,14 +1027,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             runCatching {
                 require(logs.isNotBlank()) { "Actual GitHub Actions build logs are required." }
                 val repoName = _ui.value.selectedRepo?.full_name ?: _ui.value.selectedProject?.githubRepo.orEmpty()
+                var resolvedPath = filePath.trim()
                 var source = fileContent
-                if (source.isBlank() && repoName.isNotBlank() && filePath.isNotBlank()) {
+                if (source.isBlank() && repoName.isNotBlank() && resolvedPath.isNotBlank()) {
                     val token = githubToken(); val (owner, repo) = repoParts(repoName)
-                    val remote = withContext(Dispatchers.IO) { github.content(auth(token), owner, repo, filePath, _ui.value.selectedBranch) }
-                    source = if (remote.encoding == "base64") String(Base64.decode(remote.content.orEmpty().replace("\\n", ""), Base64.DEFAULT), Charsets.UTF_8) else remote.content.orEmpty()
+                    val fetched = runCatching { fetchRemoteContentWithFallback(auth(token), owner, repo, resolvedPath, _ui.value.selectedBranch) }.getOrNull()
+                    if (fetched != null) {
+                        resolvedPath = fetched.first
+                        val remote = fetched.second
+                        source = if (remote.encoding == "base64") String(Base64.decode(remote.content.orEmpty().replace("\n", "").replace("\r", ""), Base64.DEFAULT), Charsets.UTF_8) else remote.content.orEmpty()
+                    }
                 }
                 _ui.update { it.copy(repairStage = "Analyzing Root Cause") }
-                val json = withContext(Dispatchers.IO) { ai.analyze(aiConfig(), logs, filePath, source) }
+                val json = withContext(Dispatchers.IO) { ai.analyze(aiConfig(), logs, resolvedPath, source) }
                 json.toAiAnalyzeResponse()
             }.onSuccess { result ->
                 _ui.update { it.copy(isBusy = false, aiAnalysis = result, repairStage = if (result.suggested_fixes.isNotEmpty()) "Fix Review Required" else "Manual Action Required", repairErrorCount = result.suggested_fixes.size, repairRemainingCount = result.suggested_fixes.size, repairTestResult = "NOT_RUN", repairBuildResult = "NOT_RUN", statusMessage = "Analysis completed from supplied logs/source. Review each patch and apply only to an isolated branch; rebuild is still required.") }
@@ -1004,12 +1056,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             DiagnosticCheckDto("Local Gradle Project", if (project?.isGradleProject == true && File(project.localPath).exists()) "PASS" else "NOT_TESTED", "Only local project directories are inspected."),
             DiagnosticCheckDto("GitHub Actions", build?.status ?: "NOT_TESTED", build?.github_run_id?.let { "Run #$it" } ?: "No active run"),
             DiagnosticCheckDto("APK Artifact", if (file?.exists() == true && file.extension.equals("apk", true)) "PASS" else "NOT_TESTED", file?.name ?: "No APK saved"),
-            DiagnosticCheckDto("APK Signature", if (report?.isSigned == true) "PASS" else "NOT_TESTED", report?.certificateSubject ?: "Not inspected"),
-            DiagnosticCheckDto(
-                "AAB Verification",
-                if (report?.isAab == true && report.isSigned) "PASS" else "NOT_TESTED",
-                report?.takeIf { it.isAab }?.certificateSubject ?: "Import or build an .aab to verify its bundle structure and JAR signature."
-            ),
+            DiagnosticCheckDto("APK Signature", if (report != null && !report.isAab && report.isSigned) "PASS" else "NOT_TESTED", report?.certificateSubject ?: "Not inspected"),
+            DiagnosticCheckDto("AAB Verification", when { report?.isAab == true && report.isSigned -> "PASS"; report?.isAab == true -> "FAIL"; else -> "NOT_TESTED" }, if (report?.isAab == true) report.certificateSubject else "No AAB inspected"),
             DiagnosticCheckDto("AI Patch", if (_ui.value.appliedPatchBranch.isNotBlank()) "PATCH_COMMITTED" else "NOT_TESTED", _ui.value.appliedPatchBranch.ifBlank { "No repair patch committed" })
         )
         _ui.update { it.copy(rescanChecks = checks, repairStage = "Diagnostics Updated") }
@@ -1063,6 +1111,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     // Google Drive OAuth completion is invoked by MainActivity after Google Sign-In consent.
     fun completeDriveSignIn(data: Intent?) {
+        if (data == null) {
+            _ui.update { it.copy(isBusy = false, statusMessage = "Google Drive sign-in was cancelled.") }
+            return
+        }
         viewModelScope.launch {
             _ui.update { it.copy(isBusy = true, errorMessage = "") }
             runCatching {
@@ -1076,7 +1128,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 workManager.enqueueUniquePeriodicWork("smfta_drive_auto_backup", ExistingPeriodicWorkPolicy.KEEP, periodic)
                 account.email.orEmpty()
             }.onSuccess { email -> _ui.update { it.copy(isBusy = false, statusMessage = "Google Drive connected as $email.") } }
-                .onFailure { e -> _ui.update { it.copy(isBusy = false, errorMessage = "Google Drive authorization failed: ${e.message}") } }
+                .onFailure { e ->
+                    val detail = when (e) {
+                        is ApiException -> when (e.statusCode) {
+                            12501 -> "Google Drive sign-in was cancelled."
+                            10 -> "Google OAuth client is not configured for this app package/SHA-1 (DEVELOPER_ERROR 10). Register the app's SHA-1 fingerprint and package ID in Google Cloud Console."
+                            7 -> "Network error during Google Sign-In. Check internet connectivity."
+                            else -> "Google Sign-In failed (code ${e.statusCode}): ${e.message}"
+                        }
+                        else -> "Google Drive authorization failed: ${e.message}"
+                    }
+                    _ui.update { it.copy(isBusy = false, errorMessage = detail) }
+                }
         }
     }
     fun disconnectDrive() {
@@ -1207,8 +1270,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 val savedSettings = json.optJSONObject("settings")
                 if (savedSettings != null) {
-                    settingsStore.setAiSettings(savedSettings.optString("aiProvider", "gemini"), savedSettings.optString("aiEndpointUrl"), savedSettings.optString("aiModelName", "gemini-2.5-flash"))
-                    settingsStore.setActiveAiProvider("")
+                    if (settings.value.aiProviderId.isBlank()) {
+                        settingsStore.setAiSettings(savedSettings.optString("aiProvider", "gemini"), savedSettings.optString("aiEndpointUrl"), savedSettings.optString("aiModelName", "gemini-2.5-flash"))
+                    }
                     settingsStore.setNotificationsEnabled(savedSettings.optBoolean("notificationsEnabled", true))
                 }
                 val existingNotices = db.notificationDao().getAllOnce().map { it.id }.toSet()

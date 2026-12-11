@@ -86,9 +86,22 @@ fun BuildConfigurationScreen(vm: MainViewModel, onBack: () -> Unit, onNavigate: 
                             Text("Branding Studio", color = CyanBlue, fontSize = 12.sp)
                         }
                         OutlinedButton(onClick = {
-                            vm.updateBuildConfig(appName, pkgName, verName, verCode, selectedType)
-                            vm.enqueueCurrentBuild()
-                            onNavigate("build_queue")
+                            val err = vm.brandingEngine.validateConfig(
+                                BrandingConfig(
+                                    appName = appName,
+                                    packageName = pkgName,
+                                    versionName = verName,
+                                    versionCode = verCode.toIntOrNull() ?: 0
+                                )
+                            )
+                            if (err != null) {
+                                validationError = err
+                            } else {
+                                validationError = null
+                                vm.updateBuildConfig(appName, pkgName, verName, verCode, selectedType)
+                                vm.enqueueCurrentBuild()
+                                onNavigate("build_queue")
+                            }
                         }, modifier = Modifier.weight(1f)) {
                             Text("Add to Queue", color = ElectricPurple, fontSize = 12.sp)
                         }
@@ -135,6 +148,35 @@ fun BuildApkScreen(vm: MainViewModel, onBack: () -> Unit, onNavigate: (String) -
                         },
                         modifier = Modifier.fillMaxWidth()
                     )
+                }
+            }
+            val selectedLocalProject = ui.selectedProject
+            if (selectedLocalProject != null && selectedLocalProject.sourceType != "github" && selectedLocalProject.isGradleProject) {
+                item {
+                    GlassCard(accentColor = ElectricPurple, modifier = Modifier.fillMaxWidth()) {
+                        Text("Local Gradle Source Ready", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "Push '${selectedLocalProject.name}' into your selected GitHub repository's android/ folder before triggering a cloud build.",
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        GradientButton(
+                            text = if (ui.isBusy) "Pushing Source..." else "Push Local Project to GitHub",
+                            icon = Icons.Default.CloudUpload,
+                            enabled = !ui.isBusy,
+                            accentStart = ElectricPurple,
+                            accentEnd = CyanBlue,
+                            onClick = { vm.pushSelectedProjectToGitHub() },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+            }
+            if (ui.statusMessage.isNotBlank()) {
+                item {
+                    GlassCard(accentColor = EmeraldGreen, modifier = Modifier.fillMaxWidth()) {
+                        Text(ui.statusMessage, color = EmeraldGreen)
+                    }
                 }
             }
             if (ui.errorMessage.isNotBlank()) {
@@ -203,7 +245,7 @@ fun BuildApkScreen(vm: MainViewModel, onBack: () -> Unit, onNavigate: (String) -
                         TextButton(onClick = { onNavigate("build_config") }) { Text("• Advanced Build Configuration", color = TextPrimary) }
                         TextButton(onClick = { onNavigate("build_queue") }) { Text("• Build Queue (${ui.buildQueue.size})", color = TextPrimary) }
                         TextButton(onClick = { onNavigate("github_connect") }) { Text("• Build Automation (GitHub Actions)", color = TextPrimary) }
-                        TextButton(onClick = { onNavigate("cloud_build") }) { Text("• Build Environment & Limits", color = TextPrimary) }
+                        TextButton(onClick = { onNavigate("cloud_build") }) { Text("• Build Environment & Quota", color = TextPrimary) }
                         TextButton(onClick = { onNavigate("system_diagnostics") }) { Text("• Build Diagnostics", color = TextPrimary) }
                         TextButton(onClick = { onNavigate("build_history") }) { Text("• Build Performance & History", color = TextPrimary) }
                     }
@@ -349,7 +391,7 @@ fun BuildResultsScreen(vm: MainViewModel, onBack: () -> Unit, onNavigate: (Strin
                         StatusBadge(ver?.verification_status ?: "UNVERIFIED", CrimsonError)
                         Spacer(Modifier.height(8.dp))
                         Text(
-                            ver?.reason ?: "Artifact has not passed strict verification yet. Download is disabled.",
+                            ver?.reason ?: ui.errorMessage.ifBlank { "Artifact has not passed strict verification yet. Download is disabled." },
                             color = CrimsonError,
                             fontSize = 13.sp
                         )
