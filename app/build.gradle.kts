@@ -44,6 +44,17 @@ android {
     }
 
     signingConfigs {
+        getByName("debug") {
+            // Prefer a checked-in/shared debug keystore so every machine and CI runner
+            // signs debug APKs with the same key (allows in-place updates).
+            val sharedDebugStore = rootProject.file("debug.keystore")
+            if (sharedDebugStore.exists()) {
+                storeFile = sharedDebugStore
+                storePassword = "android"
+                keyAlias = "androiddebugkey"
+                keyPassword = "android"
+            }
+        }
         create("release") {
             // A release keystore can come from (in order):
             //  1. keystore.properties  (local development, never committed)
