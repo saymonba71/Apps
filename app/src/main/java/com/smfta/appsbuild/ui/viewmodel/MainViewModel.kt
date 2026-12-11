@@ -1005,7 +1005,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             DiagnosticCheckDto("GitHub Actions", build?.status ?: "NOT_TESTED", build?.github_run_id?.let { "Run #$it" } ?: "No active run"),
             DiagnosticCheckDto("APK Artifact", if (file?.exists() == true && file.extension.equals("apk", true)) "PASS" else "NOT_TESTED", file?.name ?: "No APK saved"),
             DiagnosticCheckDto("APK Signature", if (report?.isSigned == true) "PASS" else "NOT_TESTED", report?.certificateSubject ?: "Not inspected"),
-            DiagnosticCheckDto("AAB Verification", "NOT_IMPLEMENTED", "AAB signature/bundle validation is not yet implemented."),
+            DiagnosticCheckDto(
+                "AAB Verification",
+                if (report?.isAab == true && report.isSigned) "PASS" else "NOT_TESTED",
+                report?.takeIf { it.isAab }?.certificateSubject ?: "Import or build an .aab to verify its bundle structure and JAR signature."
+            ),
             DiagnosticCheckDto("AI Patch", if (_ui.value.appliedPatchBranch.isNotBlank()) "PATCH_COMMITTED" else "NOT_TESTED", _ui.value.appliedPatchBranch.ifBlank { "No repair patch committed" })
         )
         _ui.update { it.copy(rescanChecks = checks, repairStage = "Diagnostics Updated") }

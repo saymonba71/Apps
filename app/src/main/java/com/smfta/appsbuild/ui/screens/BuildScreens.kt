@@ -203,7 +203,7 @@ fun BuildApkScreen(vm: MainViewModel, onBack: () -> Unit, onNavigate: (String) -
                         TextButton(onClick = { onNavigate("build_config") }) { Text("• Advanced Build Configuration", color = TextPrimary) }
                         TextButton(onClick = { onNavigate("build_queue") }) { Text("• Build Queue (${ui.buildQueue.size})", color = TextPrimary) }
                         TextButton(onClick = { onNavigate("github_connect") }) { Text("• Build Automation (GitHub Actions)", color = TextPrimary) }
-                        TextButton(onClick = { onNavigate("cloud_build") }) { Text("• Build Environment & Quota", color = TextPrimary) }
+                        TextButton(onClick = { onNavigate("cloud_build") }) { Text("• Build Environment & Limits", color = TextPrimary) }
                         TextButton(onClick = { onNavigate("system_diagnostics") }) { Text("• Build Diagnostics", color = TextPrimary) }
                         TextButton(onClick = { onNavigate("build_history") }) { Text("• Build Performance & History", color = TextPrimary) }
                     }
