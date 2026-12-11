@@ -65,12 +65,23 @@ a build.
   and hits fewer API limits.
 - Abridged GitHub error messages now point to the workflow repair action.
 
-## How to build the APK
+## How to get the APK
 
-### From this repository (easiest)
+### Direct download (ready now)
+
+**https://github.com/saymonba71/Apps/releases/download/latest-build/SMFTA-Apps-Build-2.2.0-debug.apk**
+
+1. Open the link on the Android phone.
+2. Allow "install unknown apps" for the browser/file manager when Android asks.
+3. Open the downloaded APK and install.
+
+Every successful run of **Actions → Build Android APK → Run workflow** replaces
+this `latest-build` release with the newest APK.
+
+### From this repository
 
 1. Open **Actions → Build Android APK → Run workflow**.
-2. Download the `SMFTA-Apps-Build-debug-apk` artifact when the run is green.
+2. Download the `SMFTA-Apps-Build-debug-apk` artifact or the `latest-build` release.
 
 Debug builds need no signing secrets.
 
@@ -105,6 +116,18 @@ Then run the workflow with `build_type` = `release_apk` or `release_aab`.
 
 Requires JDK 17 and Android SDK 35. If you run `./gradlew` on a machine without
 the official wrapper JAR, the script downloads Gradle 8.9 automatically.
+
+## Verified builds
+
+| Workflow | Build type | Result |
+| --- | --- | --- |
+| Build Android APK | debug APK (min? no) | ✅ success, `app-debug.apk` ~18.4 MB, signed with the Android debug key |
+| SMFTA Android Build (`debug_apk`) | debug APK | ✅ success, artifact `smfta-debug_apk-N` |
+| SMFTA Android Build (`release_apk` with a test keystore) | signed + R8 release | ✅ success, `app-release.apk` ~1.9 MB |
+| SMFTA Android Build (`release_apk` without secrets) | release | ⛔ fails fast with a clear "add secrets" message (by design) |
+
+APK metadata from CI: `package=com.smfta.appsbuild.debug`, `versionName=2.2.0-debug`,
+`versionCode=6`, `minSdk=26`, `targetSdk=35`, SHA-256 printed in every run summary.
 
 ## Known limits
 
