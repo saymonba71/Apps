@@ -1,0 +1,49 @@
+name: ZZ Release Compile Check (temporary)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: "platforms;android-35 build-tools;35.0.0 platform-tools"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+      - name: Generate throwaway keystore
+        run: |
+          keytool -genkeypair -v -keystore app/release-keystore.jks -storepass testpass123 -keypass testpass123 \
+            -alias smfta -keyalg RSA -keysize 2048 -validity 1 -dname "CN=Test, OU=Test, O=Test, L=Test, S=Test, C=SA"
+      - name: Assemble release (R8 + signing)
+        env:
+          KEYSTORE_PASSWORD: testpass123
+          KEY_ALIAS: smfta
+          KEY_PASSWORD: testpass123
+        run: |
+          set -o pipefail
+          gradle --no-daemon --stacktrace --console=plain assembleRelease 2>&1 | tee release.log
+      - name: Report
+        if: ${{ always() }}
+        shell: bash
+        run: |
+          find . -name "*.apk" -not -path "./.git/*" | while read -r f; do echo "::notice title=APK::$(realpath "$f") $(stat -c%s "$f") bytes"; done
+          ls -la app/build/outputs/mapping/release 2>/dev/null || true
+          grep -E "R8|Missing class|Warning" release.log | head -20 | while read -r l; do echo "::notice title=R8::$l"; done
+          tail -40 release.log | while read -r l; do echo "::notice title=Tail::$l"; done
+      - name: Annotate errors
+        if: ${{ failure() }}
+        shell: bash
+        run: |
+          grep -E '^e: file|FAILURE:|What went wrong|Caused by|Missing class' release.log | head -40 | while IFS= read -r l; do echo "::error title=Release failure::$l"; done
