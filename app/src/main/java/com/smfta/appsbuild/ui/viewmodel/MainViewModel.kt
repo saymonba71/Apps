@@ -213,7 +213,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _ui.update { it.copy(isBusy = true, errorMessage = "") }
             runCatching { val t = githubToken(); withContext(Dispatchers.IO) { github.branches(auth(t), owner, name).map { BranchDto(it.name, it.isProtected) } } }
-                .onSuccess { _ui.update { it.copy(isBusy = false, branches = it) } }
+                .onSuccess { list -> _ui.update { state -> state.copy(isBusy = false, branches = list) } }
                 .onFailure { e -> _ui.update { it.copy(isBusy = false, errorMessage = githubError(e)) } }
         }
     }
@@ -681,10 +681,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _ui.update { it.copy(brandingConfig = cfg, buildAppName = cfg.appName, buildPackageName = cfg.packageName, buildVersionName = cfg.versionName, buildVersionCode = cfg.versionCode.toString(), errorMessage = err ?: "") }
     }
     fun pickBrandingIcon(uri: Uri) {
-        viewModelScope.launch { withContext(Dispatchers.IO) { brandingEngine.loadValidatedIconBitmap(uri) }.onSuccess { bmp -> _ui.update { it.copy(brandingConfig = it.brandingConfig.copy(iconUri = uri.toString()), iconPreviewBitmap = bmp, statusMessage = "Icon loaded (${bmp.width}x${bmp.height}).") } }.onFailure { _ui.update { it.copy(errorMessage = it.message ?: "Invalid icon image.") } } }
+        viewModelScope.launch { withContext(Dispatchers.IO) { brandingEngine.loadValidatedIconBitmap(uri) }.onSuccess { bmp -> _ui.update { state -> state.copy(brandingConfig = state.brandingConfig.copy(iconUri = uri.toString()), iconPreviewBitmap = bmp, statusMessage = "Icon loaded (${bmp.width}x${bmp.height}).") } }.onFailure { error -> _ui.update { state -> state.copy(errorMessage = error.message ?: "Invalid icon image.") } } }
     }
     fun pickSplashLogo(uri: Uri) {
-        viewModelScope.launch { withContext(Dispatchers.IO) { brandingEngine.loadValidatedIconBitmap(uri) }.onSuccess { bmp -> _ui.update { it.copy(brandingConfig = it.brandingConfig.copy(splashLogoUri = uri.toString()), splashPreviewBitmap = bmp, statusMessage = "Splash logo loaded.") } }.onFailure { _ui.update { it.copy(errorMessage = it.message ?: "Invalid splash image.") } } }
+        viewModelScope.launch { withContext(Dispatchers.IO) { brandingEngine.loadValidatedIconBitmap(uri) }.onSuccess { bmp -> _ui.update { state -> state.copy(brandingConfig = state.brandingConfig.copy(splashLogoUri = uri.toString()), splashPreviewBitmap = bmp, statusMessage = "Splash logo loaded.") } }.onFailure { error -> _ui.update { state -> state.copy(errorMessage = error.message ?: "Invalid splash image.") } } }
     }
     fun applyBrandingToSelectedProject() {
         val project = _ui.value.selectedProject ?: run { _ui.update { it.copy(errorMessage = "Select a local project first.") }; return }
@@ -763,7 +763,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun installDownloadedApk(file: File) {
         if (!file.extension.equals("apk", true)) { _ui.update { it.copy(errorMessage = "Only APK files can be installed. AAB is for Play distribution.") }; return }
         if (!apkDownloader.canInstallPackages()) { apkDownloader.openInstallPermissionSettings(); _ui.update { it.copy(statusMessage = "Enable Install unknown apps, then retry.") }; return }
-        apkDownloader.launchApkInstaller(file).onFailure { _ui.update { it.copy(errorMessage = it.message ?: "Installer launch failed.") } }
+        apkDownloader.launchApkInstaller(file).onFailure { error -> _ui.update { state -> state.copy(errorMessage = error.message ?: "Installer launch failed.") } }
     }
 
     fun loadDiagnostics() {
@@ -878,7 +878,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 settingsStore.setActiveAiProvider(id)
                 id
             }.onSuccess { _ui.update { it.copy(isBusy = false, statusMessage = "AI provider saved in Room; API key encrypted in Android Keystore.") }; loadAiProviders() }
-                .onFailure { _ui.update { it.copy(isBusy = false, errorMessage = it.message ?: "Could not save provider.") } }
+                .onFailure { error -> _ui.update { state -> state.copy(isBusy = false, errorMessage = error.message ?: "Could not save provider.") } }
         }
     }
     fun setActiveAiProvider(id: String) {
@@ -912,8 +912,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val key = tokenStore.readSecret(tokenStore.aiProviderKey(id)).orEmpty()
                 require(key.isNotBlank()) { "Provider API key is missing." }
                 withContext(Dispatchers.IO) { ai.complete(AiProviderClient.Config(provider.providerType, provider.baseUrl, provider.modelName, key), "Reply with exactly: OK", "Reply exactly with OK.") }
-            }.onSuccess { _ui.update { it.copy(isBusy = false, aiTestMessage = "Provider response: ${it.take(100)}") } }
-                .onFailure { _ui.update { it.copy(isBusy = false, errorMessage = it.message ?: "Provider test failed.") } }
+            }.onSuccess { reply -> _ui.update { state -> state.copy(isBusy = false, aiTestMessage = "Provider response: ${reply.take(100)}") } }
+                .onFailure { error -> _ui.update { state -> state.copy(isBusy = false, errorMessage = error.message ?: "Provider test failed.") } }
         }
     }
 
