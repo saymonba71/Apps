@@ -1,5 +1,8 @@
-
 name: Build Android APK
+
+# Builds the SMFTA Apps Build app itself from this repository.
+# The workflow file name is kept for compatibility with older links; the
+# dispatchable workflow used by the app is .github/workflows/smfta-android-build.yml.
 
 on:
   workflow_dispatch:
@@ -7,41 +10,47 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: build-apk-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   build:
+    name: Assemble debug APK
     runs-on: ubuntu-latest
+    timeout-minutes: 45
 
     steps:
-      - name: Checkout Source
+      - name: Checkout source
         uses: actions/checkout@v4
 
-      - name: Setup Java 17
+      - name: Setup JDK 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: "17"
 
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
-
-      - name: Install Android SDK 35
-        run: |
-          yes | sdkmanager --licenses
-          sdkmanager "platforms;android-35" "build-tools;35.0.0"
+        with:
+          packages: "platforms;android-35 build-tools;35.0.0 platform-tools"
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+          cache-read-only: false
 
-      - name: Grant Gradle Permission
-        run: chmod +x gradlew
+      - name: Run unit tests
+        run: gradle --no-daemon --stacktrace --console=plain testDebugUnitTest
 
-      - name: Build Debug APK
-        run: ./gradlew assembleDebug --stacktrace
+      - name: Assemble debug APK
+        run: gradle --no-daemon --stacktrace --console=plain assembleDebug
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: SMFTA-Android-APK
+          name: SMFTA-Apps-Build-debug-apk
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 30

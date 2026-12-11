@@ -42,7 +42,7 @@ fun UserProfileScreen(vm: MainViewModel, onBack: () -> Unit, onNavigate: (String
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             GlassCard(accentColor = NeonOrange, modifier = Modifier.fillMaxWidth()) {
                 Text("SMFTA Apps Build", style = MaterialTheme.typography.titleLarge)
-                Text("Storage: This device + Google Drive", style = MaterialTheme.typography.bodyMedium)
+                Text("Version ${com.smfta.appsbuild.BuildConfig.VERSION_NAME} • Storage: this device + Google Drive", style = MaterialTheme.typography.bodyMedium)
                 Text("GitHub: ${settings.githubUsername.ifBlank { "Not connected" }}", style = MaterialTheme.typography.bodyMedium)
                 Text("Google Drive: ${settings.driveEmail.ifBlank { "Not connected" }}", style = MaterialTheme.typography.bodyMedium)
                 Text("AI: ${settings.aiProvider} • ${settings.aiModelName}", style = MaterialTheme.typography.bodyMedium)
@@ -123,7 +123,7 @@ fun SettingsScreen(vm: MainViewModel, onBack: () -> Unit, onNavigate: (String) -
             item {
                 GlassCard(accentColor = BorderSubtle, onClick = { onNavigate("about") }, modifier = Modifier.fillMaxWidth()) {
                     Text("About SMFTA Apps Build", style = MaterialTheme.typography.titleMedium)
-                    Text("Version 2.0.0 • Direct GitHub / AI / Google Drive", style = MaterialTheme.typography.bodyMedium)
+                    Text("Version ${com.smfta.appsbuild.BuildConfig.VERSION_NAME} • Direct GitHub / AI / Google Drive", style = MaterialTheme.typography.bodyMedium)
                 }
             }
         }
@@ -153,7 +153,7 @@ fun SecurityPrivacyScreen(vm: MainViewModel, onBack: () -> Unit) {
 @Composable
 fun AboutScreen(onBack: () -> Unit) {
     Column(modifier = Modifier.fillMaxSize().background(GraphiteBlack)) {
-        SmftaTopBar("About SMFTA Apps Build", "v2.0.0", onBack = onBack)
+        SmftaTopBar("About SMFTA Apps Build", "v${com.smfta.appsbuild.BuildConfig.VERSION_NAME} (${com.smfta.appsbuild.BuildConfig.VERSION_CODE})", onBack = onBack)
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             GlassCard(accentColor = NeonOrange, modifier = Modifier.fillMaxWidth()) {
                 Text("SMFTA Apps Build", style = MaterialTheme.typography.headlineMedium)

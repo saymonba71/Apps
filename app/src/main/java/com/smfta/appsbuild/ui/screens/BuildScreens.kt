@@ -103,6 +103,7 @@ fun BuildConfigurationScreen(vm: MainViewModel, onBack: () -> Unit, onNavigate: 
 fun BuildApkScreen(vm: MainViewModel, onBack: () -> Unit, onNavigate: (String) -> Unit) {
     val ui by vm.ui.collectAsState()
     var showAdvanced by remember { mutableStateOf(false) }
+    LaunchedEffect(ui.selectedRepo?.full_name, ui.selectedProject?.githubRepo) { vm.checkBuildWorkflow() }
 
     Column(modifier = Modifier.fillMaxSize().background(GraphiteBlack)) {
         SmftaTopBar("Build Studio", "Debug • Release • Play Store AAB", onBack = onBack)
@@ -150,6 +151,43 @@ fun BuildApkScreen(vm: MainViewModel, onBack: () -> Unit, onNavigate: (String) -
                     }
                     OutlinedButton(onClick = { onNavigate("build_results") }, modifier = Modifier.weight(1f)) {
                         Text("Results", color = EmeraldGreen)
+                    }
+                }
+            }
+            item {
+                GlassCard(accentColor = CyanBlue, modifier = Modifier.fillMaxWidth()) {
+                    Text("Build Workflow", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        "The app builds through GitHub Actions and needs .github/workflows/smfta-android-build.yml at the repository root. " +
+                            "If a build fails with \"workflow not found\" or a red X on the Setup Android SDK step, install the fixed workflow here.",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    val workflowState = ui.workflowInstalled
+                    Text(
+                        when (workflowState) {
+                            true -> "Status: workflow found in this repository."
+                            false -> "Status: workflow missing. Install it before building."
+                            else -> "Status: not checked yet."
+                        },
+                        fontSize = 12.sp,
+                        color = if (workflowState == false) CrimsonError else TextSecondary
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = { vm.checkBuildWorkflow() },
+                            enabled = !ui.isBusy,
+                            modifier = Modifier.weight(1f)
+                        ) { Text("Check", color = CyanBlue) }
+                        GradientButton(
+                            text = if (ui.isBusy) "Installing…" else "Install / Repair Workflow",
+                            enabled = !ui.isBusy,
+                            accentStart = CyanBlue,
+                            accentEnd = ElectricPurple,
+                            onClick = { vm.installBuildWorkflow() },
+                            modifier = Modifier.weight(1.6f)
+                        )
                     }
                 }
             }

@@ -1,7 +1,7 @@
 package com.smfta.appsbuild.core.validation
 
 object BuildConfigValidator {
-    private val packagePattern = Regex("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+")
+    private val packagePattern = Regex("[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+")
 
     fun validate(appName: String, packageName: String, versionName: String, versionCode: String, buildType: String): String? {
         if (appName.isBlank()) return "App name is required."

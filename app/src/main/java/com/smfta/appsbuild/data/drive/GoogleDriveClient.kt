@@ -27,7 +27,7 @@ class GoogleDriveClient {
 
     fun list(token: String, query: String, spaces: String? = null): List<DriveFile> {
         val spacesParam = spaces?.let { "&spaces=${java.net.URLEncoder.encode(it, "UTF-8")}" }.orEmpty()
-        val url = "https://www.googleapis.com/drive/v3/files?q=${java.net.URLEncoder.encode(query, "UTF-8")}&pageSize=100&fields=files(id,name,mimeType,size,modifiedTime)$spacesParam"
+        val url = "https://www.googleapis.com/drive/v3/files?q=${java.net.URLEncoder.encode(query, "UTF-8")}&pageSize=100&fields=files(id,name,mimeType,size,modifiedTime)&supportsAllDrives=true$spacesParam"
         val request = Request.Builder().url(url).header("Authorization", "Bearer $token").get().build()
         http.newCall(request).execute().use { response ->
             val raw = response.body?.string().orEmpty()
@@ -39,8 +39,9 @@ class GoogleDriveClient {
 
     fun upload(token: String, file: File, name: String = file.name, parentId: String? = null, mime: String = "application/octet-stream"): DriveFile {
         require(file.exists() && file.isFile) { "Backup file does not exist: ${file.absolutePath}" }
+        val inAppData = parentId == "appDataFolder"
         val parentQuery = parentId?.let { " and '$it' in parents" }.orEmpty()
-        val existing = list(token, "name='${name.replace("'", "\\'")}' and trashed=false$parentQuery", if (parentId == "appDataFolder") "appDataFolder" else null).firstOrNull()
+        val existing = list(token, "name='${name.replace("'", "\\'")}' and trashed=false$parentQuery", if (inAppData) "appDataFolder" else null).firstOrNull()
         val metadata = JSONObject().put("name", name)
         if (existing == null && parentId != null) metadata.put("parents", org.json.JSONArray().put(parentId))
         val initUrl = if (existing == null) {

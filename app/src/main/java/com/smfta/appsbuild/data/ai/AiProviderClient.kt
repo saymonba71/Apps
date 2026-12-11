@@ -88,9 +88,9 @@ class AiProviderClient {
 
     private fun redactSecrets(input: String): String {
         var text = input
-        val assignment = Regex("(?i)(api[_-]?key|client[_-]?secret|password|access[_-]?token|refresh[_-]?token|private[_-]?key|secret)\\s*[:=]\\s*[\"']?[^\\s,;\"']+")
+        val assignment = Regex("(?i)(api[_-]?key|client[_-]?secret|password|access[_-]?token|refresh[_-]?token|private[_-]?key|secret)\s*[:=]\s*[\"']?[^\s,;\"]+")
         text = assignment.replace(text) { match -> "${match.groupValues[1]}=[REDACTED]" }
-        text = Regex("(?i)\\b(gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})\\b").replace(text, "[REDACTED_GITHUB_TOKEN]")
+        text = Regex("(?i)\b(gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})\b").replace(text, "[REDACTED_GITHUB_TOKEN]")
         text = Regex("AKIA[0-9A-Z]{16}").replace(text, "[REDACTED_AWS_ACCESS_KEY]")
         return text
     }

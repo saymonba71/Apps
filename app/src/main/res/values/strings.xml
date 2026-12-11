@@ -1,3 +1,5 @@
 <resources>
     <string name="app_title">SMFTA Apps Build</string>
+    <string name="app_tagline">Import • Connect • Build • Ship</string>
+    <string name="build_notification_channel">Build updates</string>
 </resources>

@@ -1,29 +1,38 @@
+@rem Gradle wrapper bootstrap for SMFTA Apps Build (Windows).
 @echo off
-setlocal EnableExtensions EnableDelayedExpansion
+setlocal EnableExtensions
+
+set "APP_HOME=%~dp0"
 set "GRADLE_VERSION=8.9"
+set "DIST_URL=https://services.gradle.org/distributions/gradle-%GRADLE_VERSION%-bin.zip"
+set "WRAPPER_JAR=%APP_HOME%gradle\wrapper\gradle-wrapper.jar"
+
+if exist "%WRAPPER_JAR%" (
+  where java >nul 2>nul && (
+    java -Xmx64m -Xms64m -Dorg.gradle.appname=gradlew -classpath "%WRAPPER_JAR%" org.gradle.wrapper.GradleWrapperMain %*
+    exit /b %ERRORLEVEL%
+  )
+)
+
 where gradle >nul 2>nul
 if not errorlevel 1 (
-  for /f "tokens=*" %%V in ('gradle --version 2^>nul ^| findstr /C:"Gradle 8.9"') do set "GRADLE_MATCH=%%V"
-  if defined GRADLE_MATCH goto run_path_gradle
+  gradle %*
+  exit /b %ERRORLEVEL%
 )
-set "WRAPPER_ROOT=%USERPROFILE%\.gradle\smfta-wrapper"
-set "GRADLE_HOME=%WRAPPER_ROOT%\gradle-%GRADLE_VERSION%"
-if not exist "%GRADLE_HOME%\bin\gradle.bat" (
-  set "TMP_DIR=%TEMP%\smfta-gradle-%RANDOM%"
-  mkdir "!TMP_DIR!" >nul 2>nul
-  powershell -NoProfile -ExecutionPolicy Bypass -Command "$ProgressPreference='SilentlyContinue'; Invoke-WebRequest -Uri 'https://services.gradle.org/distributions/gradle-8.9-bin.zip' -OutFile '!TMP_DIR!\gradle.zip'; Expand-Archive -LiteralPath '!TMP_DIR!\gradle.zip' -DestinationPath '!TMP_DIR!' -Force"
+
+set "GRADLE_HOME_DIR=%USERPROFILE%\.gradle\wrapper\dists\gradle-%GRADLE_VERSION%"
+set "GRADLE_BIN=%GRADLE_HOME_DIR%\gradle-%GRADLE_VERSION%\bin\gradle.bat"
+if not exist "%GRADLE_BIN%" (
+  set "TMP_DIR=%TEMP%\smfta-gradle-%RANDOM%%RANDOM%"
+  mkdir "%TMP_DIR%" >nul 2>nul
+  powershell -NoProfile -ExecutionPolicy Bypass -Command "$ProgressPreference='SilentlyContinue'; Invoke-WebRequest -Uri '%DIST_URL%' -OutFile '%TMP_DIR%\gradle.zip'; Expand-Archive -LiteralPath '%TMP_DIR%\gradle.zip' -DestinationPath '%TMP_DIR%' -Force"
   if errorlevel 1 (
-    echo Could not download Gradle 8.9. Check your internet connection or install Gradle 8.9 manually.
+    echo Could not download Gradle %GRADLE_VERSION%. Install Gradle manually or check your internet connection.
     exit /b 1
   )
-  if not exist "%WRAPPER_ROOT%" mkdir "%WRAPPER_ROOT%"
-  move "!TMP_DIR!\gradle-%GRADLE_VERSION%" "%GRADLE_HOME%" >nul
-  if errorlevel 1 exit /b 1
-  rd /s /q "!TMP_DIR!" >nul 2>nul
+  if exist "%GRADLE_HOME_DIR%" rd /s /q "%GRADLE_HOME_DIR%"
+  mkdir "%GRADLE_HOME_DIR%" >nul 2>nul
+  move "%TMP_DIR%\gradle-%GRADLE_VERSION%" "%GRADLE_HOME_DIR%" >nul
 )
-call "%GRADLE_HOME%\bin\gradle.bat" %*
-exit /b %ERRORLEVEL%
-
-:run_path_gradle
-gradle %*
+call "%GRADLE_BIN%" %*
 exit /b %ERRORLEVEL%

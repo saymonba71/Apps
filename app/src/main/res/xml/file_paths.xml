@@ -2,6 +2,9 @@
 <paths>
     <files-path name="projects" path="projects/" />
     <files-path name="artifacts" path="artifacts/" />
-    <external-files-path name="app_downloads" path="Download/" />
+    <files-path name="generated_projects" path="generated-projects/" />
+    <files-path name="signing" path="signing/" />
+    <external-files-path name="downloads" path="Download/" />
+    <external-files-path name="external_artifacts" path="artifacts/" />
     <cache-path name="cache" path="." />
 </paths>

@@ -79,7 +79,8 @@ data class UiState(
     val repairTestResult: String = "NOT_TESTED",
     val repairBuildResult: String = "NOT_TESTED",
     val rescanChecks: List<DiagnosticCheckDto> = emptyList(),
-    val signingKeystoreName: String = ""
+    val signingKeystoreName: String = "",
+    val workflowInstalled: Boolean? = null
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -203,7 +204,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
     fun selectRepoAndLoadBranches(repo: RepoDto) {
         _ui.update { it.copy(selectedRepo = repo, selectedBranch = repo.default_branch) }
-        val (owner, name) = runCatching { repoParts(repo.full_name) }.getOrElse { _ui.update { s -> s.copy(errorMessage = it.message ?: "Invalid repository") }; return }
+        val parts = runCatching { repoParts(repo.full_name) }.getOrElse { error ->
+            _ui.update { s -> s.copy(errorMessage = error.message ?: "Invalid repository") }
+            return
+        }
+        val owner = parts.first
+        val name = parts.second
         viewModelScope.launch {
             _ui.update { it.copy(isBusy = true, errorMessage = "") }
             runCatching { val t = githubToken(); withContext(Dispatchers.IO) { github.branches(auth(t), owner, name).map { BranchDto(it.name, it.isProtected) } } }
@@ -406,9 +412,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         !file.name.startsWith(".env", true)
                 }.toMutableList()
                 // The GitHub Actions workflow lives at repository root, not inside android/.
-                val suppliedWorkflow = File(selectedRoot, ".github/workflows/$BUILD_WORKFLOW_FILE")
-                if (suppliedWorkflow.isFile && files.none { it.canonicalFile == suppliedWorkflow.canonicalFile }) {
-                    files += suppliedWorkflow
+                var suppliedWorkflow: File? = null
+                listOf(
+                    File(selectedRoot, ".github/workflows/$BUILD_WORKFLOW_FILE"),
+                    File(selectedRoot, "android/.github/workflows/$BUILD_WORKFLOW_FILE")
+                ).firstOrNull { it.isFile }?.let { workflowFile ->
+                    suppliedWorkflow = workflowFile
+                    if (files.none { it.canonicalFile == workflowFile.canonicalFile }) files += workflowFile
                 }
                 require(files.isNotEmpty()) { "No source files found to push." }
                 val totalBytes = files.sumOf { it.length() }
@@ -417,14 +427,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val treeEntries = mutableListOf<GitHubTreeEntry>()
                 files.forEachIndexed { index, file ->
                     require(file.length() <= 45L * 1024L * 1024L) { "${file.name} exceeds the 45 MB per-file upload limit." }
-                    val encoded = Base64.encodeToString(file.readBytes(), Base64.NO_WRAP)
-                    val blob = withContext(Dispatchers.IO) { github.createBlob(bearer, owner, repo, GitHubBlobRequest(encoded)) }
-                    val relative = if (file.canonicalFile == suppliedWorkflow.canonicalFile) {
+                    val isWorkflow = suppliedWorkflow != null && file.canonicalFile == suppliedWorkflow!!.canonicalFile
+                    // The workflow must live at the repository root so GitHub registers it and the app can dispatch it.
+                    val relative = if (isWorkflow) {
                         ".github/workflows/$BUILD_WORKFLOW_FILE"
                     } else {
                         "android/${file.relativeTo(sourceRoot).invariantSeparatorsPath}"
                     }
-                    treeEntries += GitHubTreeEntry(relative, mode = if (file.name == "gradlew") "100755" else "100644", sha = blob.sha)
+                    val hash = withContext(Dispatchers.IO) { gitBlobSha(file) }
+                    val exists = withContext(Dispatchers.IO) { remoteBlobExists(bearer, owner, repo, relative, ref.`object`.sha, hash) }
+                    val blobSha = if (exists) hash else {
+                        val encoded = Base64.encodeToString(file.readBytes(), Base64.NO_WRAP)
+                        withContext(Dispatchers.IO) { github.createBlob(bearer, owner, repo, GitHubBlobRequest(encoded)).sha }
+                    }
+                    treeEntries += GitHubTreeEntry(relative, mode = if (file.name == "gradlew") "100755" else "100644", sha = blobSha)
                     _ui.update { it.copy(statusMessage = "Uploading source files to GitHub: ${index + 1}/${files.size}") }
                 }
                 val tree = withContext(Dispatchers.IO) { github.createTree(bearer, owner, repo, GitHubTreeRequest(ref.`object`.sha, treeEntries)) }
@@ -438,47 +454,224 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun gitBlobSha(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-1")
+        val header = "blob ${file.length()}\u0000".toByteArray(Charsets.UTF_8)
+        digest.update(header)
+        file.inputStream().use { input ->
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                digest.update(buffer, 0, read)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    private suspend fun remoteBlobExists(bearer: String, owner: String, repo: String, path: String, treeSha: String, expectedSha: String): Boolean = runCatching {
+        val entry = github.content(bearer, owner, repo, path, treeSha)
+        entry.sha.equals(expectedSha, ignoreCase = true)
+    }.getOrDefault(false)
+
+    /**
+     * Installs or repairs .github/workflows/smfta-android-build.yml in the selected
+     * repository so the app can dispatch real builds. This is the workflow the app
+     * requires; it must live at the repository root.
+     */
+    fun installBuildWorkflow(onDone: () -> Unit = {}) {
+        val repoName = _ui.value.selectedRepo?.full_name ?: _ui.value.selectedProject?.githubRepo.orEmpty()
+        val branch = _ui.value.selectedBranch
+        if (repoName.isBlank()) { _ui.update { it.copy(errorMessage = "Connect GitHub and select a repository first.") }; return }
+        viewModelScope.launch {
+            _ui.update { it.copy(isBusy = true, errorMessage = "", statusMessage = "Installing GitHub Actions build workflow…") }
+            runCatching {
+                val token = githubToken(); val (owner, repo) = repoParts(repoName); val bearer = auth(token)
+                val yaml = BuildWorkflowTemplate.content
+                val encoded = Base64.encodeToString(yaml.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+                val existingSha = runCatching { withContext(Dispatchers.IO) { github.content(bearer, owner, repo, ".github/workflows/$BUILD_WORKFLOW_FILE", branch) }.sha }.getOrNull()
+                withContext(Dispatchers.IO) {
+                    github.putContent(
+                        bearer, owner, repo, ".github/workflows/$BUILD_WORKFLOW_FILE",
+                        GitHubFileCommitRequest(
+                            message = "SMFTA Apps Build: install build workflow",
+                            content = encoded,
+                            sha = existingSha,
+                            branch = branch
+                        )
+                    )
+                }
+                branch
+            }.onSuccess { usedBranch ->
+                _ui.update { it.copy(isBusy = false, statusMessage = "Build workflow installed on $repoName ($usedBranch). You can trigger the build now.", errorMessage = "") }
+                onDone()
+            }.onFailure { e -> _ui.update { it.copy(isBusy = false, errorMessage = "Workflow installation failed: ${githubError(e)}") } }
+        }
+    }
+
+    /** True when the workflow file is present on the selected repo's default/main branch, used for UI hints. */
+    fun checkBuildWorkflow() {
+        val repoName = _ui.value.selectedRepo?.full_name ?: return
+        viewModelScope.launch {
+            runCatching {
+                val token = githubToken(); val (owner, repo) = repoParts(repoName)
+                withContext(Dispatchers.IO) { github.workflows(auth(token), owner, repo).workflows.any { it.path.endsWith(BUILD_WORKFLOW_FILE) } }
+            }.onSuccess { present -> _ui.update { it.copy(workflowInstalled = present) } }
+        }
+    }
+
+
     private fun generateWebViewProject(appName: String, packageName: String, rawUrl: String): Pair<ProjectEntity, File> {
         val uri = Uri.parse(rawUrl.trim())
         require(uri.scheme == "https" && !uri.host.isNullOrBlank() && uri.userInfo == null) { "Enter a valid HTTPS website URL. HTTP websites are blocked." }
-        require(packageName.matches(Regex("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+"))) { "Invalid Android package name." }
+        require(packageName.matches(Regex("[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+"))) { "Invalid Android package name." }
         require(appName.isNotBlank()) { "App name is required." }
         val id = "web_${UUID.randomUUID().toString().take(10)}"
         val root = File(app.filesDir, "generated-projects/$id/android").apply { mkdirs() }
         val pkgPath = packageName.replace('.', '/')
-        File(root, "settings.gradle.kts").writeText("pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }; dependencyResolutionManagement { repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS); repositories { google(); mavenCentral() } }; rootProject.name = \"${appName.replace(Regex("[^A-Za-z0-9_-]"), "") }\"; include(\":app\")")
-        File(root, "build.gradle.kts").writeText("plugins { id(\"com.android.application\") version \"8.7.2\" apply false; id(\"org.jetbrains.kotlin.android\") version \"2.0.21\" apply false }")
+        val safeRootName = appName.replace(Regex("[^A-Za-z0-9_-]"), "").ifBlank { "GeneratedApp" }
+        val safeLabel = appName.xmlEscape()
+
+        File(root, "settings.gradle.kts").writeText(
+            """
+            pluginManagement {
+                repositories {
+                    google()
+                    mavenCentral()
+                    gradlePluginPortal()
+                }
+            }
+            dependencyResolutionManagement {
+                repositoriesMode.set(org.gradle.api.initialization.resolve.RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+                repositories {
+                    google()
+                    mavenCentral()
+                }
+            }
+            rootProject.name = "$safeRootName"
+            include(":app")
+            """.trimIndent() + "\n"
+        )
+        File(root, "build.gradle.kts").writeText(
+            """
+            plugins {
+                id("com.android.application") version "8.7.2" apply false
+                id("org.jetbrains.kotlin.android") version "2.0.21" apply false
+            }
+            """.trimIndent() + "\n"
+        )
         File(root, "gradle.properties").writeText("org.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8\nandroid.useAndroidX=true\nkotlin.code.style=official\n")
         val wrapperDir = File(root, "gradle/wrapper").apply { mkdirs() }
-        File(wrapperDir, "gradle-wrapper.properties").writeText("distributionBase=GRADLE_USER_HOME\ndistributionPath=smfta-wrapper/dists\ndistributionUrl=https\\://services.gradle.org/distributions/gradle-8.9-bin.zip\nnetworkTimeout=10000\nvalidateDistributionUrl=true\nzipStoreBase=GRADLE_USER_HOME\nzipStorePath=smfta-wrapper/dists\n")
-        val gradlewScript = """#!/usr/bin/env sh
-set -eu
-GRADLE_VERSION="8.9"
-if command -v gradle >/dev/null 2>&1 && gradle --version 2>/dev/null | grep -q "Gradle 8.9"; then exec gradle "§@"; fi
-GRADLE_HOME_DIR="§{GRADLE_USER_HOME:-§HOME/.gradle}/smfta-wrapper/gradle-§{GRADLE_VERSION}"
-GRADLE_BIN="§GRADLE_HOME_DIR/bin/gradle"
-if [ ! -x "§GRADLE_BIN" ]; then
-  mkdir -p "§(dirname "§GRADLE_HOME_DIR")"
-  TMP_DIR="§(mktemp -d)"; trap 'rm -rf "§TMP_DIR"' EXIT INT TERM
-  ARCHIVE="§TMP_DIR/gradle-§{GRADLE_VERSION}-bin.zip"
-  URL="https://services.gradle.org/distributions/gradle-§{GRADLE_VERSION}-bin.zip"
-  if command -v curl >/dev/null 2>&1; then curl -fL "§URL" -o "§ARCHIVE"; elif command -v wget >/dev/null 2>&1; then wget -O "§ARCHIVE" "§URL"; else echo "curl or wget is required." >&2; exit 1; fi
-  unzip -q "§ARCHIVE" -d "§TMP_DIR"; mkdir -p "§(dirname "§GRADLE_HOME_DIR")"; rm -rf "§GRADLE_HOME_DIR"; mv "§TMP_DIR/gradle-§{GRADLE_VERSION}" "§GRADLE_HOME_DIR"
-fi
-exec "§GRADLE_BIN" "§@"
-""".replace("§", "$")
+        File(wrapperDir, "gradle-wrapper.properties").writeText("distributionBase=GRADLE_USER_HOME\ndistributionPath=wrapper/dists\ndistributionUrl=https\\://services.gradle.org/distributions/gradle-8.9-bin.zip\nnetworkTimeout=10000\nvalidateDistributionUrl=true\nzipStoreBase=GRADLE_USER_HOME\nzipStorePath=wrapper/dists\n")
+        val gradlewScript = """
+            #!/usr/bin/env sh
+            set -eu
+            GRADLE_VERSION="8.9"
+            if command -v gradle >/dev/null 2>&1; then exec gradle "${'$'}@"; fi
+            GRADLE_HOME_DIR="${'$'}{GRADLE_USER_HOME:-${'$'}HOME/.gradle}/wrapper/dists/gradle-${'$'}{GRADLE_VERSION}"
+            GRADLE_BIN="${'$'}GRADLE_HOME_DIR/gradle-${'$'}{GRADLE_VERSION}/bin/gradle"
+            if [ ! -x "${'$'}GRADLE_BIN" ]; then
+              mkdir -p "${'$'}(dirname "${'$'}GRADLE_HOME_DIR")"
+              TMP_DIR="${'$'}(mktemp -d)"; trap 'rm -rf "${'$'}TMP_DIR"' EXIT INT TERM
+              ARCHIVE="${'$'}TMP_DIR/gradle-${'$'}{GRADLE_VERSION}-bin.zip"
+              URL="https://services.gradle.org/distributions/gradle-${'$'}{GRADLE_VERSION}-bin.zip"
+              if command -v curl >/dev/null 2>&1; then curl -fL "${'$'}URL" -o "${'$'}ARCHIVE"
+              elif command -v wget >/dev/null 2>&1; then wget -O "${'$'}ARCHIVE" "${'$'}URL"
+              else echo "curl or wget is required." >&2; exit 1; fi
+              unzip -q "${'$'}ARCHIVE" -d "${'$'}TMP_DIR"
+              rm -rf "${'$'}GRADLE_HOME_DIR"
+              mv "${'$'}TMP_DIR/gradle-${'$'}{GRADLE_VERSION}" "${'$'}GRADLE_HOME_DIR"
+            fi
+            exec "${'$'}GRADLE_BIN" "${'$'}@"
+        """.trimIndent() + "\n"
         File(root, "gradlew").writeText(gradlewScript)
         File(root, "gradlew").setExecutable(true, false)
         File(root, "gradlew.bat").writeText("@echo off\r\ngradle %*\r\n")
+
         val appDir = File(root, "app/src/main/java/$pkgPath").apply { mkdirs() }
-        File(root, "app/build.gradle.kts").writeText("plugins { id(\"com.android.application\"); id(\"org.jetbrains.kotlin.android\") }; android { namespace = \"$packageName\"; compileSdk = 35; defaultConfig { applicationId = \"$packageName\"; minSdk = 23; targetSdk = 35; versionCode = 1; versionName = \"1.0.0\" } }; dependencies { implementation(\"androidx.core:core-ktx:1.15.0\"); implementation(\"androidx.appcompat:appcompat:1.7.0\") }")
-        File(root, "app/src/main/AndroidManifest.xml").writeText("""<manifest xmlns:android="http://schemas.android.com/apk/res/android"><uses-permission android:name="android.permission.INTERNET"/><application android:label="${appName.xmlEscape()}" android:usesCleartextTraffic="false"><activity android:name=".MainActivity" android:exported="true"><intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter></activity></application></manifest>""")
-        File(appDir, "MainActivity.kt").writeText("""package $packageName
-import android.os.Bundle
-import android.webkit.WebView
-import android.webkit.WebViewClient
-import androidx.appcompat.app.AppCompatActivity
-class MainActivity : AppCompatActivity() { override fun onCreate(savedInstanceState: Bundle?) { super.onCreate(savedInstanceState); val web = WebView(this); web.webViewClient = WebViewClient(); web.settings.javaScriptEnabled = true; web.settings.domStorageEnabled = true; web.settings.allowFileAccess = false; web.settings.allowContentAccess = false; web.settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW; setContentView(web); web.loadUrl("$rawUrl") } }""")
+        File(root, "app/build.gradle.kts").writeText(
+            """
+            plugins {
+                id("com.android.application")
+                id("org.jetbrains.kotlin.android")
+            }
+
+            android {
+                namespace = "$packageName"
+                compileSdk = 35
+
+                defaultConfig {
+                    applicationId = "$packageName"
+                    minSdk = 23
+                    targetSdk = 35
+                    versionCode = 1
+                    versionName = "1.0.0"
+                }
+
+                buildTypes {
+                    release {
+                        isMinifyEnabled = false
+                    }
+                }
+
+                compileOptions {
+                    sourceCompatibility = JavaVersion.VERSION_17
+                    targetCompatibility = JavaVersion.VERSION_17
+                }
+                kotlinOptions {
+                    jvmTarget = "17"
+                }
+            }
+
+            dependencies {
+                implementation("androidx.core:core-ktx:1.15.0")
+                implementation("androidx.appcompat:appcompat:1.7.0")
+            }
+            """.trimIndent() + "\n"
+        )
+        val manifestXml = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+                <uses-permission android:name="android.permission.INTERNET" />
+                <application
+                    android:allowBackup="false"
+                    android:label="$safeLabel"
+                    android:supportsRtl="true"
+                    android:usesCleartextTraffic="false">
+                    <activity android:name=".MainActivity" android:exported="true">
+                        <intent-filter>
+                            <action android:name="android.intent.action.MAIN" />
+                            <category android:name="android.intent.category.LAUNCHER" />
+                        </intent-filter>
+                    </activity>
+                </application>
+            </manifest>
+        """.trimIndent() + "\n"
+        File(root, "app/src/main/AndroidManifest.xml").writeText(manifestXml)
+        val generatedActivity = """
+            package $packageName
+
+            import android.os.Bundle
+            import android.webkit.WebView
+            import android.webkit.WebViewClient
+            import androidx.appcompat.app.AppCompatActivity
+
+            class MainActivity : AppCompatActivity() {
+                override fun onCreate(savedInstanceState: Bundle?) {
+                    super.onCreate(savedInstanceState)
+                    val web = WebView(this)
+                    web.webViewClient = WebViewClient()
+                    web.settings.javaScriptEnabled = true
+                    web.settings.domStorageEnabled = true
+                    web.settings.allowFileAccess = false
+                    web.settings.allowContentAccess = false
+                    web.settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                    setContentView(web)
+                    web.loadUrl("$rawUrl")
+                }
+            }
+        """.trimIndent() + "\n"
+        File(appDir, "MainActivity.kt").writeText(generatedActivity)
         val entity = ProjectEntity(id, appName, "web_to_apk", packageName, root.absolutePath, isGradleProject = true, isHtmlProject = true)
         return entity to root
     }
@@ -611,11 +804,15 @@ class MainActivity : AppCompatActivity() { override fun onCreate(savedInstanceSt
     }
     fun enqueueCurrentBuild() {
         viewModelScope.launch {
-            val s = _ui.value
-            val repo = s.selectedRepo?.full_name ?: s.selectedProject?.githubRepo.orEmpty()
+            val state = _ui.value
+            val repo = state.selectedRepo?.full_name ?: state.selectedProject?.githubRepo.orEmpty()
             if (repo.isBlank()) { _ui.update { it.copy(errorMessage = "Select a GitHub repository before adding a build to the queue.") }; return@launch }
-            if (s.errorMessage.isNotBlank()) return@launch
-            val item = BuildQueueEntity("queue_${UUID.randomUUID()}", s.selectedProject?.id ?: "repo_$repo", s.buildAppName, s.buildType, repo, s.selectedBranch, s.buildAppName, s.buildPackageName, s.buildVersionName, s.buildVersionCode)
+            if (state.errorMessage.isNotBlank()) return@launch
+            BuildConfigValidator.validate(state.buildAppName, state.buildPackageName, state.buildVersionName, state.buildVersionCode, state.buildType)?.let { invalid ->
+                _ui.update { it.copy(errorMessage = invalid) }
+                return@launch
+            }
+            val item = BuildQueueEntity("queue_${UUID.randomUUID()}", state.selectedProject?.id ?: "repo_$repo", state.buildAppName, state.buildType, repo, state.selectedBranch, state.buildAppName, state.buildPackageName, state.buildVersionName, state.buildVersionCode)
             db.buildQueueDao().upsert(item)
             _ui.update { it.copy(statusMessage = "Build added to persistent local queue. It will dispatch through GitHub Actions when Process Queue is selected.") }
         }
@@ -1046,11 +1243,19 @@ class MainActivity : AppCompatActivity() { override fun onCreate(savedInstanceSt
         is retrofit2.HttpException -> when (e.code()) {
             401 -> "GitHub rejected the token (401). Check the PAT and regenerate it if expired."
             403 -> "GitHub denied this action (403). Check repo/workflow permissions and rate limits."
-            404 -> "GitHub repository/workflow/resource not found (404). Check repository access and workflow path."
+            404 -> "GitHub repository/workflow/resource not found (404). Check repository access and the workflow path (.github/workflows/$BUILD_WORKFLOW_FILE)."
+            409 -> "GitHub reported a conflict (409). The branch moved while pushing; refresh and retry."
             422 -> "GitHub rejected the request (422). Check workflow inputs, branch, and repository configuration."
             else -> "GitHub API HTTP ${e.code()}: ${e.message()}"
         }
-        else -> e.message ?: e.javaClass.simpleName
+        else -> {
+            val raw = e.message ?: e.javaClass.simpleName
+            when {
+                raw.contains("workflow not found", true) || raw.contains("does not contain", true) ->
+                    "$raw Open Build Studio > Build Workflow and install/repair the workflow first."
+                else -> raw
+            }
+        }
     }
     private fun GitHubWorkflowRun.toBuildJob(repo: String, branch: String, type: String, name: String, pkg: String, version: String, code: String): BuildJobDto {
         val state = if (status == "completed") (conclusion ?: "failure").uppercase() else status.uppercase()

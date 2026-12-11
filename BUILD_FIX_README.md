@@ -1,26 +1,116 @@
-# SMFTA Apps Build — Cloud Build Fix
+# SMFTA Apps Build — v2.2.0 APK readiness notes
 
-This update adds the missing GitHub Actions workflow required by the app's Cloud Build feature and updates the GitHub source-push routine so the workflow is committed to the repository root (`.github/workflows/`) rather than incorrectly nested under `android/`.
+This branch makes the repository build a real, installable APK and fixes the
+issues that made the previous build fail.
 
-## What changed
+## Why the previous build failed
 
-- Added `.github/workflows/smfta-android-build.yml` for Debug APK, signed Release APK, and signed Release AAB builds.
-- The workflow uses JDK 17, Android SDK 35 / Build Tools 35.0.0, and Gradle 8.9 (compatible with Android Gradle Plugin 8.7.2 in this project).
-- Added validation for the build inputs and required Android project files.
-- Added artifact upload and failure diagnostic report upload.
-- Updated the app's GitHub source-push code to place the workflow at the repository root so the app can find and dispatch it.
-- Release signing keys are written only temporarily from GitHub Actions Secrets and removed after the job.
+The failed GitHub Actions run (`Build Android APK`) stopped at **Setup Android
+SDK**. The workflow used `android-actions/setup-android@v3` with *no* package
+list and then called `sdkmanager` manually. On the current runner image that
+combination fails before Gradle ever runs, so no APK was produced.
 
-## Setup
+The app itself also requires a workflow named **`smfta-android-build.yml`**, and
+that file did not exist in the repository at all — the app could never dispatch
+a build.
 
-1. Import this updated ZIP into SMFTA Apps Build.
-2. Select the imported Android project, connect GitHub, and choose the target repository and branch.
-3. Use **Push Source to GitHub**. The source files will be placed under `android/` and the workflow under `.github/workflows/` at the repository root.
-4. Run **Debug APK** first. Debug builds do not need signing secrets.
-5. For Release APK/AAB, add these four repository Actions secrets: `ANDROID_KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, and `KEY_PASSWORD`.
+## What was fixed
 
-`ANDROID_KEYSTORE_BASE64` must be the Base64 encoding of the release keystore file. Never commit the keystore or passwords to source control.
+**Cloud build pipeline**
 
-## Important verification note
+- Added `.github/workflows/smfta-android-build.yml` — the workflow the app
+  dispatches. It accepts `build_type`, `app_name`, `package_name`,
+  `version_name` and `version_code` inputs, installs SDK 35 + build-tools via
+  `setup-android`'s `packages` input, and builds Debug APK, Release APK or
+  Release AAB.
+- Rewrote `.github/workflows/build-apk.yml` (this repo's own APK workflow) to use
+  the same reliable SDK setup and to run unit tests before assembling.
+- Removed the obsolete `main.yml` "Extract Android Project" workflow.
+- Workflows now use the Gradle CLI installed by `gradle/actions/setup-gradle`
+  (Gradle 8.9) so the project's custom wrapper script is no longer a build risk.
+- Artifact collection fails loudly if Gradle produces no APK/AAB, and prints
+  SHA-256 checksums into the run summary.
 
-The supplied ZIP did not include a GitHub Actions workflow, even though the app requires a workflow named `smfta-android-build.yml`. This was a definite integration gap and is corrected here. The original failed run's detailed compiler output was not included in the screenshot, and this environment cannot download Gradle/Android SDK packages, so a fresh Android compilation could not be executed here. Run the Debug APK workflow after pushing this update; if it still fails, download the full GitHub Actions log because it will now include Gradle stack traces and uploaded diagnostic reports.
+**Android project**
+
+- Fixed a compile error in `MainViewModel` (`selectRepoAndLoadBranches` used
+  `getOrElse` that returned `Unit` where a `Pair` was required).
+- Fixed invalid regex escaping in `BuildConfigValidator`, `BrandingEngine` and
+  the AI secret-redaction patterns.
+- Added the missing `labelSmall`/`bodySmall`/`labelLarge` text styles that
+  screens referenced.
+- Fixed the AI Fixer queue shadowing bug and added build-config validation
+  before queueing.
+- Added a dark launcher/window theme, a full adaptive icon set, and a proper
+  notification channel.
+- Fixed `file_paths.xml` so downloaded/installed APKs, generated projects and
+  keystores are all inside the declared FileProvider roots.
+- Reworked `generateWebViewProject()` so the generated "Website to APK" Gradle
+  project actually compiles (valid Kotlin DSL settings, manifest and activity).
+- Release signing now reads `keystore.properties` or the
+  `KEYSTORE_PASSWORD`/`KEY_ALIAS`/`KEY_PASSWORD` environment variables;
+  debug builds get a `.debug` application id suffix so both can coexist.
+- Tightened ProGuard/R8 rules for the Gson/Retrofit models used by the GitHub,
+  Drive and AI clients.
+- Replaced the custom `gradlew` downloader with a wrapper script that uses the
+  official wrapper JAR when present and otherwise installs Gradle 8.9 into the
+  standard wrapper location.
+
+**App features**
+
+- Build Studio now has a **Build Workflow** card: it checks whether
+  `.github/workflows/smfta-android-build.yml` exists in the selected repository
+  and installs/repairs it with one tap (no manual YAML editing).
+- GitHub source push now reuses unchanged blobs, so pushing a project is faster
+  and hits fewer API limits.
+- Abridged GitHub error messages now point to the workflow repair action.
+
+## How to build the APK
+
+### From this repository (easiest)
+
+1. Open **Actions → Build Android APK → Run workflow**.
+2. Download the `SMFTA-Apps-Build-debug-apk` artifact when the run is green.
+
+Debug builds need no signing secrets.
+
+### From inside the app
+
+1. Import the project or connect a GitHub repository in **Import → GitHub**.
+2. In **Build Studio**, tap **Check**, then **Install / Repair Workflow**.
+3. Tap **Trigger Real Gradle Build** (start with `debug_apk`).
+4. When the run succeeds, use **Verify & Download** to fetch, verify
+   (SHA-256 + signature) and install the APK.
+
+### Release APK / AAB
+
+Add these repository secrets (*Settings → Secrets and variables → Actions*):
+
+| Secret | Value |
+| --- | --- |
+| `ANDROID_KEYSTORE_BASE64` | `base64 -w0 release-keystore.jks` output |
+| `KEYSTORE_PASSWORD` | Keystore store password |
+| `KEY_ALIAS` | Key alias |
+| `KEY_PASSWORD` | Key password |
+
+Then run the workflow with `build_type` = `release_apk` or `release_aab`.
+
+## Local build
+
+```bash
+./gradlew assembleDebug        # app/build/outputs/apk/debug/
+./gradlew testDebugUnitTest    # unit tests
+./gradlew bundleRelease        # Play Store AAB (needs signing config)
+```
+
+Requires JDK 17 and Android SDK 35. If you run `./gradlew` on a machine without
+the official wrapper JAR, the script downloads Gradle 8.9 automatically.
+
+## Known limits
+
+- APK/AAB files cannot be decompiled back into source projects; the importer
+  and inspector are read-only tools for binaries.
+- AAB package/version metadata needs `bundletool`; the app verifies the bundle
+  structure and JAR signature instead.
+- Release signing secrets must be added to GitHub manually — the app never
+  uploads keystores or passwords.

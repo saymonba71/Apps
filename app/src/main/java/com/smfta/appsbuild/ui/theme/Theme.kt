@@ -31,7 +31,10 @@ private val SmftaTypography = Typography(
     titleMedium = TextStyle(fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary),
     bodyLarge = TextStyle(fontSize = 14.sp, fontWeight = FontWeight.Normal, color = TextPrimary),
     bodyMedium = TextStyle(fontSize = 13.sp, fontWeight = FontWeight.Normal, color = TextSecondary),
-    labelMedium = TextStyle(fontSize = 11.sp, fontWeight = FontWeight.Medium, color = TextSecondary)
+    bodySmall = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.Normal, color = TextSecondary),
+    labelLarge = TextStyle(fontSize = 13.sp, fontWeight = FontWeight.Medium, color = TextPrimary),
+    labelMedium = TextStyle(fontSize = 11.sp, fontWeight = FontWeight.Medium, color = TextSecondary),
+    labelSmall = TextStyle(fontSize = 10.sp, fontWeight = FontWeight.Medium, color = TextMuted)
 )
 
 @Composable
