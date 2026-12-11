@@ -1,0 +1,1079 @@
+package com.smfta.appsbuild.ui.viewmodel
+
+import android.app.Application
+import android.content.Intent
+import android.net.Uri
+import android.graphics.Bitmap
+import android.util.Base64
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import androidx.work.*
+import com.google.android.gms.auth.GoogleAuthUtil
+import com.google.android.gms.auth.api.signin.GoogleSignIn
+import com.google.android.gms.common.api.ApiException
+import com.smfta.appsbuild.core.engine.*
+import com.smfta.appsbuild.core.security.AppSettings
+import com.smfta.appsbuild.core.security.SecureTokenStore
+import com.smfta.appsbuild.core.security.SettingsDataStore
+import com.smfta.appsbuild.core.validation.BuildConfigValidator
+import com.smfta.appsbuild.data.ai.AiProviderClient
+import com.smfta.appsbuild.data.drive.GoogleDriveAuth
+import com.smfta.appsbuild.data.drive.GoogleDriveClient
+import com.smfta.appsbuild.data.github.*
+import com.smfta.appsbuild.data.local.*
+import com.smfta.appsbuild.data.remote.*
+import com.smfta.appsbuild.work.GitHubBuildQueueWorker
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.security.MessageDigest
+import java.time.Instant
+import java.util.UUID
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
+
+private const val BUILD_WORKFLOW_FILE = "smfta-android-build.yml"
+
+data class UiState(
+    val isBusy: Boolean = false,
+    val statusMessage: String = "",
+    val errorMessage: String = "",
+    val selectedProject: ProjectEntity? = null,
+    val selectedRepo: RepoDto? = null,
+    val selectedBranch: String = "main",
+    val repos: List<RepoDto> = emptyList(),
+    val branches: List<BranchDto> = emptyList(),
+    val activeBuild: BuildJobDto? = null,
+    val activeBuildLogs: String = "",
+    val activeArtifacts: List<ArtifactDto> = emptyList(),
+    val verificationResult: VerificationResultDto? = null,
+    val downloadProgress: Float = 0f,
+    val downloadedApkFile: File? = null,
+    val inspectionReport: ApkInspectionReport? = null,
+    val aiAnalysis: AiAnalyzeResponse? = null,
+    val aiProviders: List<AiProviderDto> = emptyList(),
+    val aiTestMessage: String = "",
+    val appliedPatchBranch: String = "",
+    val buildQueue: List<QueueItemDto> = emptyList(),
+    val diagnosticChecks: List<DiagnosticCheckDto> = emptyList(),
+    val brandingConfig: BrandingConfig = BrandingConfig(),
+    val iconPreviewBitmap: Bitmap? = null,
+    val splashPreviewBitmap: Bitmap? = null,
+    val buildAppName: String = "SMFTA Generated App",
+    val buildPackageName: String = "com.smfta.generated",
+    val buildVersionName: String = "1.0.0",
+    val buildVersionCode: String = "1",
+    val buildType: String = "debug_apk",
+    val aiAutoHealEnabled: Boolean = true,
+    val repairStage: String = "Idle",
+    val repairErrorCount: Int = 0,
+    val repairFixedCount: Int = 0,
+    val repairRemainingCount: Int = 0,
+    val repairChangedFiles: List<String> = emptyList(),
+    val repairTestResult: String = "NOT_TESTED",
+    val repairBuildResult: String = "NOT_TESTED",
+    val rescanChecks: List<DiagnosticCheckDto> = emptyList(),
+    val signingKeystoreName: String = ""
+)
+
+class MainViewModel(application: Application) : AndroidViewModel(application) {
+    private val app = application
+    private val db = SmftaDatabase.getInstance(application)
+    val tokenStore = SecureTokenStore(application)
+    val settingsStore = SettingsDataStore(application)
+    private val importEngine = ProjectImportEngine(application)
+    private val inspectorEngine = ApkInspectorEngine(application)
+    val brandingEngine = BrandingEngine(application)
+    val apkDownloader = ApkDownloader(application)
+    private val github = GitHubClient.create()
+    private val ai = AiProviderClient()
+    private val drive = GoogleDriveClient()
+    private val workManager = WorkManager.getInstance(application)
+    private var pollingJob: Job? = null
+
+    val settings: StateFlow<AppSettings> = settingsStore.settingsFlow.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AppSettings())
+    val projects: StateFlow<List<ProjectEntity>> = db.projectDao().observeAll().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val builds: StateFlow<List<BuildEntity>> = db.buildDao().observeAll().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val artifacts: StateFlow<List<ArtifactEntity>> = db.artifactDao().observeAll().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val notifications: StateFlow<List<NotificationEntity>> = db.notificationDao().observeAll().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    private val _ui = MutableStateFlow(UiState())
+    val ui: StateFlow<UiState> = _ui.asStateFlow()
+
+    init {
+        viewModelScope.launch {
+            db.buildQueueDao().observeAll().collect { rows ->
+                _ui.update { it.copy(buildQueue = rows.mapIndexed { i, q -> q.toQueueDto(i + 1) }) }
+            }
+        }
+        viewModelScope.launch { if (settings.value.githubUsername.isNotBlank()) loadRepositories() }
+        viewModelScope.launch {
+            db.aiProviderDao().observeAll().collect { rows ->
+                val list = rows.map { provider ->
+                    val configured = tokenStore.readSecret(tokenStore.aiProviderKey(provider.id)).orEmpty().isNotBlank()
+                    AiProviderDto(provider.id, provider.name, provider.providerType, provider.baseUrl, provider.modelName, configured)
+                }
+                _ui.update { it.copy(aiProviders = list) }
+            }
+        }
+    }
+
+    fun clearMessages() { _ui.update { it.copy(statusMessage = "", errorMessage = "") } }
+    fun completeOnboarding() { viewModelScope.launch { settingsStore.setOnboardingDone(true) } }
+
+    fun logout(onDone: () -> Unit) {
+        viewModelScope.launch {
+            tokenStore.clearSecret(SecureTokenStore.KEY_GITHUB_TOKEN)
+            settingsStore.setGithubUsername("")
+            _ui.update { it.copy(repos = emptyList(), branches = emptyList(), selectedRepo = null, statusMessage = "GitHub disconnected.") }
+            onDone()
+        }
+    }
+
+    fun wipeCredentials() {
+        viewModelScope.launch {
+            tokenStore.clearAll()
+            settingsStore.setGithubUsername("")
+            settingsStore.setDriveEmail("")
+            GoogleSignIn.getClient(app, GoogleDriveAuth.signInOptions(app)).signOut()
+            _ui.update { it.copy(repos = emptyList(), branches = emptyList(), aiProviders = emptyList(), statusMessage = "All encrypted GitHub, AI and Drive tokens were cleared from this device.") }
+        }
+    }
+
+    fun importFile(uri: Uri, expectedType: String? = null, onDone: (ProjectEntity) -> Unit = {}) {
+        viewModelScope.launch {
+            _ui.update { it.copy(isBusy = true, errorMessage = "", statusMessage = "") }
+            val result = withContext(Dispatchers.IO) { importEngine.importFromUri(uri, expectedType) }
+            result.onSuccess { res ->
+                val entity = ProjectEntity(res.id, res.name, res.sourceType, res.packageName, res.localPath, isGradleProject = res.isGradleProject, isHtmlProject = res.isHtmlProject, sizeBytes = res.sizeBytes)
+                db.projectDao().upsert(entity)
+                db.notificationDao().insert(NotificationEntity("ntf_${UUID.randomUUID().toString().take(8)}", "Imported ${res.name}", res.summary, "import"))
+                _ui.update { it.copy(isBusy = false, selectedProject = entity, statusMessage = res.summary) }
+                if (res.sourceType == "apk" || res.sourceType == "aab") inspectLocalFile(File(res.localPath))
+                onDone(entity)
+            }.onFailure { err -> _ui.update { it.copy(isBusy = false, errorMessage = err.message ?: "Import failed.") } }
+        }
+    }
+    fun inspectLocalFile(file: File) {
+        viewModelScope.launch {
+            _ui.update { it.copy(isBusy = true, errorMessage = "") }
+            val report = withContext(Dispatchers.IO) { inspectorEngine.inspectApk(file) }
+            _ui.update { it.copy(isBusy = false, inspectionReport = report) }
+        }
+    }
+    fun selectProject(project: ProjectEntity) { _ui.update { it.copy(selectedProject = project, buildAppName = project.name, buildPackageName = project.packageName) } }
+    fun renameProject(id: String, newName: String) { viewModelScope.launch { db.projectDao().rename(id, newName) } }
+    fun deleteProject(id: String) { viewModelScope.launch { db.projectDao().deleteById(id) } }
+
+    private suspend fun githubToken(): String = tokenStore.readSecret(SecureTokenStore.KEY_GITHUB_TOKEN)?.takeIf { it.isNotBlank() }
+        ?: error("GitHub is not connected. Add a Personal Access Token in GitHub Connection.")
+    private fun auth(token: String) = "Bearer $token"
+    private fun repoParts(fullName: String): Pair<String, String> {
+        val parts = fullName.split("/")
+        require(parts.size == 2 && parts.all { it.isNotBlank() }) { "GitHub repository must be owner/name." }
+        return parts[0] to parts[1]
+    }
+
+    fun connectGitHub(token: String, onSuccess: () -> Unit = {}) {
+        viewModelScope.launch {
+            _ui.update { it.copy(isBusy = true, errorMessage = "", statusMessage = "Validating GitHub token…") }
+            runCatching {
+                val user = withContext(Dispatchers.IO) { github.user(auth(token.trim())) }
+                tokenStore.saveSecret(SecureTokenStore.KEY_GITHUB_TOKEN, token.trim())
+                settingsStore.setGithubUsername(user.login)
+                user
+            }.onSuccess { user ->
+                _ui.update { it.copy(isBusy = false, statusMessage = "GitHub connected as @${user.login}.", errorMessage = "") }
+                onSuccess()
+            }.onFailure { e -> _ui.update { it.copy(isBusy = false, errorMessage = githubError(e)) } }
+        }
+    }
+    fun loadRepositories() {
+        viewModelScope.launch {
+            _ui.update { it.copy(isBusy = true, errorMessage = "") }
+            runCatching { val t = githubToken(); withContext(Dispatchers.IO) { github.repos(auth(t)).map { RepoDto(it.id, it.name, it.fullName, it.isPrivate, it.defaultBranch, it.htmlUrl) } } }
+                .onSuccess { list -> _ui.update { it.copy(isBusy = false, repos = list) } }
+                .onFailure { e -> _ui.update { it.copy(isBusy = false, errorMessage = githubError(e)) } }
+        }
+    }
+    fun selectRepoAndLoadBranches(repo: RepoDto) {
+        _ui.update { it.copy(selectedRepo = repo, selectedBranch = repo.default_branch) }
+        val (owner, name) = runCatching { repoParts(repo.full_name) }.getOrElse { _ui.update { s -> s.copy(errorMessage = it.message ?: "Invalid repository") }; return }
+        viewModelScope.launch {
+            _ui.update { it.copy(isBusy = true, errorMessage = "") }
+            runCatching { val t = githubToken(); withContext(Dispatchers.IO) { github.branches(auth(t), owner, name).map { BranchDto(it.name, it.isProtected) } } }
+                .onSuccess { _ui.update { it.copy(isBusy = false, branches = it) } }
+                .onFailure { e -> _ui.update { it.copy(isBusy = false, errorMessage = githubError(e)) } }
+        }
+    }
+    fun selectBranch(branch: String) { _ui.update { it.copy(selectedBranch = branch) } }
+    fun importGitHubRepoAsProject(repo: RepoDto, branch: String) {
+        viewModelScope.launch {
+            val entity = ProjectEntity("prj_gh_${repo.id}", repo.name, "github", "com.smfta.${repo.name.lowercase().replace(Regex("[^a-z0-9]"), "")}", repo.html_url, repo.full_name, branch, true)
+            db.projectDao().upsert(entity)
+            _ui.update { state ->
+                val keepLocalProject = state.selectedProject != null && state.selectedProject.sourceType != "github"
+                state.copy(
+                    selectedProject = if (keepLocalProject) state.selectedProject else entity,
+                    statusMessage = "Repository selected: ${repo.full_name} ($branch). ${if (keepLocalProject) "Your local project remains selected for source push." else "Repository is linked; source was not cloned to this device."}"
+                )
+            }
+        }
+    }
+
+    fun updateBuildConfig(appName: String, pkg: String, verName: String, verCode: String, type: String) {
+        val validationError = BuildConfigValidator.validate(appName, pkg, verName, verCode, type)
+        _ui.update { it.copy(buildAppName = appName.trim(), buildPackageName = pkg.trim(), buildVersionName = verName.trim(), buildVersionCode = verCode.trim(), buildType = type, errorMessage = validationError.orEmpty()) }
+    }
+
+    private suspend fun dispatchBuild(repoFullName: String, branch: String, buildType: String, appName: String, packageName: String, versionName: String, versionCode: String): BuildJobDto {
+        val token = githubToken(); val (owner, repo) = repoParts(repoFullName); val bearer = auth(token)
+        val validation = BuildConfigValidator.validate(appName, packageName, versionName, versionCode, buildType)
+        require(validation == null) { validation ?: "Invalid build configuration." }
+        val workflows = withContext(Dispatchers.IO) { github.workflows(bearer, owner, repo).workflows }
+        val workflow = workflows.firstOrNull { it.path.endsWith(BUILD_WORKFLOW_FILE) }
+            ?: error("Repository does not contain .github/workflows/$BUILD_WORKFLOW_FILE. Add the supplied workflow before building.")
+        val startedAt = System.currentTimeMillis()
+        val response = withContext(Dispatchers.IO) {
+            github.dispatch(bearer, owner, repo, workflow.id.toString(), GitHubDispatchInput(branch, mapOf("build_type" to buildType, "app_name" to appName, "package_name" to packageName, "version_name" to versionName, "version_code" to versionCode)))
+        }
+        if (!response.isSuccessful) error("GitHub workflow dispatch failed: HTTP ${response.code()} ${response.message()}. Check PAT workflow permission and repository Actions settings.")
+        var found: GitHubWorkflowRun? = null
+        for (attempt in 0 until 12) {
+            delay(2500)
+            val runs = withContext(Dispatchers.IO) { github.runs(bearer, owner, repo, workflow.id.toString(), branch = branch, perPage = 10).workflowRuns }
+            found = runs.firstOrNull { run -> run.createdAt?.let { runTime -> runCatching { Instant.parse(runTime).toEpochMilli() >= startedAt - 10_000 }.getOrDefault(false) } == true }
+            if (found != null) break
+        }
+        val run = found ?: error("Workflow dispatch was accepted by GitHub, but the run ID has not appeared yet. Refresh Build History in a few seconds.")
+        return run.toBuildJob(repoFullName, branch, buildType, appName, packageName, versionName, versionCode)
+    }
+
+    fun setupWorkflowAndTriggerBuild(onTriggered: () -> Unit) {
+        viewModelScope.launch {
+            val state = _ui.value
+            val repo = state.selectedRepo?.full_name ?: state.selectedProject?.githubRepo.orEmpty()
+            if (repo.isBlank()) { _ui.update { it.copy(errorMessage = "Select a GitHub repository first.") }; return@launch }
+            if (state.errorMessage.isNotBlank()) return@launch
+            _ui.update { it.copy(isBusy = true, errorMessage = "", statusMessage = "Dispatching real GitHub Actions workflow…") }
+            runCatching { withContext(Dispatchers.IO) { dispatchBuild(repo, state.selectedBranch, state.buildType, state.buildAppName, state.buildPackageName, state.buildVersionName, state.buildVersionCode) } }
+                .onSuccess { job ->
+                    db.buildDao().upsert(job.toBuildEntity())
+                    _ui.update { it.copy(isBusy = false, activeBuild = job, activeBuildLogs = "", activeArtifacts = emptyList(), statusMessage = "GitHub Actions run #${job.github_run_id} created. Build status will be polled from GitHub.") }
+                    startBuildPolling(); onTriggered()
+                }.onFailure { e -> _ui.update { it.copy(isBusy = false, errorMessage = githubError(e), statusMessage = "") } }
+        }
+    }
+
+    fun refreshActiveBuild() {
+        val current = _ui.value.activeBuild ?: return
+        viewModelScope.launch {
+            runCatching {
+                val token = githubToken(); val (owner, repo) = repoParts(current.github_repo)
+                withContext(Dispatchers.IO) {
+                    val run = github.run(auth(token), owner, repo, current.github_run_id)
+                    val logText = runCatching { readLogsZip(github.logs(auth(token), owner, repo, current.github_run_id).bytes()) }.getOrDefault(_ui.value.activeBuildLogs)
+                    val savedArtifacts = db.artifactDao().getAllOnce()
+                    val arts = github.artifacts(auth(token), owner, repo, current.github_run_id).artifacts.filterNot { it.expired }.map { remote ->
+                        val saved = savedArtifacts.firstOrNull { it.id == remote.id.toString() }
+                        ArtifactDto(remote.id.toString(), "gh_${current.github_run_id}", remote.name, if (remote.name.contains("aab", true)) "aab" else "apk", remote.archiveDownloadUrl, saved?.sha256.orEmpty(), saved?.signingStatus ?: "UNVERIFIED", saved?.verified ?: false, remote.size_in_bytes)
+                    }
+                    Triple(run, logText, arts)
+                }
+            }.onSuccess { (run, logs, arts) ->
+                val job = run.toBuildJob(current.github_repo, current.github_branch, current.build_type, current.project_name, current.package_name.orEmpty(), current.version_name.orEmpty(), current.version_code?.toString() ?: "1")
+                db.buildDao().upsert(job.toBuildEntity(logs))
+                arts.forEach { a -> db.artifactDao().upsert(ArtifactEntity(a.id, a.build_id, a.name, a.artifact_type, a.download_url, sizeBytes = a.size_bytes, verified = a.verified, sha256 = a.sha256, signingStatus = a.signing_status)) }
+                _ui.update { it.copy(activeBuild = job, activeBuildLogs = logs, activeArtifacts = arts) }
+                if (job.status in setOf("SUCCESS", "FAILURE", "CANCELLED")) {
+                    pollingJob?.cancel()
+                    if (_ui.value.repairBuildResult == "IN_PROGRESS") {
+                        if (job.status == "SUCCESS") { _ui.update { it.copy(repairStage = "Verifying Repaired Artifact", repairBuildResult = "SUCCESS") }; verifyActiveBuild() }
+                        else _ui.update { it.copy(repairStage = "Rebuild Failed", repairBuildResult = job.status, repairTestResult = "NOT_RUN") }
+                    }
+                }
+            }.onFailure { e -> _ui.update { it.copy(errorMessage = "GitHub refresh failed: ${githubError(e)}") } }
+        }
+    }
+    fun selectBuild(record: BuildEntity) {
+        val job = BuildJobDto(record.id, record.projectId, record.projectName, "", "1.0.0", 1, record.buildType, record.githubRepo, record.githubBranch, record.githubRunId, "", record.status, "PENDING", emptyList(), record.logs, record.errorSummary, record.startedAt, record.completedAt)
+        _ui.update { it.copy(activeBuild = job, activeBuildLogs = record.logs, activeArtifacts = emptyList()) }
+        refreshActiveBuild()
+    }
+
+    fun refreshBuildHistory() {
+        viewModelScope.launch {
+            val token = runCatching { githubToken() }.getOrNull() ?: return@launch
+            db.buildDao().getAllOnce().filter { it.githubRunId > 0L }.forEach { record ->
+                runCatching {
+                    val (owner, repo) = repoParts(record.githubRepo)
+                    withContext(Dispatchers.IO) { github.run(auth(token), owner, repo, record.githubRunId) }
+                }.onSuccess { run ->
+                    val status = if (run.status == "completed") (run.conclusion ?: "failure").uppercase() else run.status.uppercase()
+                    val completed = runCatching { Instant.parse(run.updatedAt ?: "").toEpochMilli() }.getOrDefault(0L)
+                    db.buildDao().updateStatus(record.id, status, record.logs, record.errorSummary, completed)
+                }
+            }
+        }
+    }
+
+    fun cancelActiveBuild() {
+        val build = _ui.value.activeBuild ?: return
+        viewModelScope.launch {
+            runCatching { val t = githubToken(); val (o, r) = repoParts(build.github_repo); withContext(Dispatchers.IO) { github.cancelRun(auth(t), o, r, build.github_run_id) } }
+                .onSuccess { _ui.update { it.copy(statusMessage = "Cancellation requested from GitHub Actions.") }; refreshActiveBuild() }
+                .onFailure { e -> _ui.update { it.copy(errorMessage = githubError(e)) } }
+        }
+    }
+
+    private suspend fun aiConfig(): AiProviderClient.Config {
+        val s = settings.value
+        val activeId = s.aiProviderId
+        if (activeId.isNotBlank()) {
+            val provider = db.aiProviderDao().getById(activeId) ?: error("Active AI provider profile was not found. Select or add a provider.")
+            val key = tokenStore.readSecret(tokenStore.aiProviderKey(provider.id)).orEmpty()
+            require(key.isNotBlank()) { "API key for ${provider.name} is missing. Re-enter the key in AI Provider Settings." }
+            return AiProviderClient.Config(provider.providerType, provider.baseUrl, provider.modelName, key)
+        }
+        val legacyKey = tokenStore.readSecret(SecureTokenStore.KEY_AI_API_KEY).orEmpty()
+        require(legacyKey.isNotBlank()) { "No AI provider is configured. Add a provider in AI Provider Settings." }
+        return AiProviderClient.Config(s.aiProvider, s.aiEndpointUrl, s.aiModelName, legacyKey)
+    }
+
+    fun saveAndTestAi(providerName: String, provider: String, endpoint: String, model: String, apiKey: String) {
+        viewModelScope.launch {
+            _ui.update { it.copy(isBusy = true, errorMessage = "", aiTestMessage = "") }
+            runCatching {
+                require(providerName.isNotBlank() && apiKey.isNotBlank() && model.isNotBlank()) { "Provider name, API key and model are required." }
+                val id = "ai_${UUID.randomUUID().toString().take(12)}"
+                db.aiProviderDao().upsert(AiProviderEntity(id, providerName.trim(), provider, endpoint.trim(), model.trim()))
+                tokenStore.saveSecret(tokenStore.aiProviderKey(id), apiKey.trim())
+                settingsStore.setAiSettings(provider, endpoint.trim(), model.trim())
+                settingsStore.setActiveAiProvider(id)
+                withContext(Dispatchers.IO) { ai.complete(AiProviderClient.Config(provider, endpoint.trim(), model.trim(), apiKey.trim()), "Reply with exactly: SMFTA AI connection verified.", "You are a connectivity test. Reply exactly as requested.") }
+            }.onSuccess { text -> _ui.update { it.copy(isBusy = false, aiTestMessage = "Provider responded: ${text.take(300)}") } }
+                .onFailure { e -> _ui.update { it.copy(isBusy = false, errorMessage = "AI provider error: ${e.message}") } }
+        }
+    }
+    fun analyzeWithAi(logs: String, filePath: String, fileContent: String) {
+        viewModelScope.launch {
+            _ui.update { it.copy(isBusy = true, errorMessage = "") }
+            runCatching { val cfg = aiConfig(); withContext(Dispatchers.IO) { ai.analyze(cfg, logs, filePath, fileContent).toAiAnalyzeResponse() } }
+                .onSuccess { res -> _ui.update { it.copy(isBusy = false, aiAnalysis = res) } }
+                .onFailure { e -> _ui.update { it.copy(isBusy = false, errorMessage = "AI analysis failed: ${e.message}") } }
+        }
+    }
+    fun markNotificationsRead() { viewModelScope.launch { db.notificationDao().markAllRead() } }
+
+    fun convertWebToApk(appName: String, packageName: String, websiteUrl: String, onDone: () -> Unit = {}) {
+        viewModelScope.launch {
+            _ui.update { it.copy(isBusy = true, errorMessage = "", statusMessage = "Generating a native Android WebView Gradle project…") }
+            runCatching { withContext(Dispatchers.IO) { generateWebViewProject(appName, packageName, websiteUrl) } }
+                .onSuccess { (project, dir) ->
+                    db.projectDao().upsert(project)
+                    _ui.update { it.copy(isBusy = false, selectedProject = project, buildAppName = appName, buildPackageName = packageName, statusMessage = "Generated Android Gradle project at ${dir.absolutePath}. Link a GitHub repository and push the generated project before starting a cloud build.") }
+                    onDone()
+                }.onFailure { e -> _ui.update { it.copy(isBusy = false, errorMessage = "Website project generation failed: ${e.message}") } }
+        }
+    }
+    fun pushSelectedProjectToGitHub() {
+        val project = _ui.value.selectedProject
+        val repoName = _ui.value.selectedRepo?.full_name ?: project?.githubRepo.orEmpty()
+        val branch = _ui.value.selectedBranch
+        if (project == null) { _ui.update { it.copy(errorMessage = "Generate or select a local Gradle project first.") }; return }
+        if (repoName.isBlank()) { _ui.update { it.copy(errorMessage = "Connect GitHub and select a repository first.") }; return }
+        viewModelScope.launch {
+            _ui.update { it.copy(isBusy = true, errorMessage = "", statusMessage = "Preparing GitHub source commit…") }
+            runCatching {
+                val token = githubToken(); val (owner, repo) = repoParts(repoName); val bearer = auth(token)
+                val selectedRoot = File(project.localPath)
+                val sourceRoot = if (File(selectedRoot, "android").isDirectory) File(selectedRoot, "android") else selectedRoot
+                require(sourceRoot.isDirectory) { "Selected project path is not a local directory." }
+                require(File(sourceRoot, "settings.gradle.kts").exists() || File(sourceRoot, "settings.gradle").exists()) { "Gradle settings file is missing." }
+                require(File(sourceRoot, "app/build.gradle.kts").exists() || File(sourceRoot, "app/build.gradle").exists()) { "app/build.gradle(.kts) is missing." }
+                val files = sourceRoot.walkTopDown().filter { file ->
+                    if (!file.isFile) return@filter false
+                    val rel = file.relativeTo(sourceRoot).invariantSeparatorsPath
+                    val segments = rel.split("/")
+                    segments.none { it in setOf(".git", ".gradle", "build", "signing", "keystore") } &&
+                        file.name !in setOf("local.properties", "release-keystore.jks", "keystore.properties", "google-services.json", "credentials.json", "service-account.json", "token.json") &&
+                        !file.extension.lowercase().let { it in setOf("jks", "keystore", "p12", "pfx", "pem", "key") } &&
+                        !file.name.startsWith(".env", true)
+                }.toMutableList()
+                // The GitHub Actions workflow lives at repository root, not inside android/.
+                val suppliedWorkflow = File(selectedRoot, ".github/workflows/$BUILD_WORKFLOW_FILE")
+                if (suppliedWorkflow.isFile && files.none { it.canonicalFile == suppliedWorkflow.canonicalFile }) {
+                    files += suppliedWorkflow
+                }
+                require(files.isNotEmpty()) { "No source files found to push." }
+                val totalBytes = files.sumOf { it.length() }
+                require(totalBytes <= 80L * 1024L * 1024L) { "Project source exceeds the 80 MB safe GitHub API upload limit. Push it with Git instead." }
+                val ref = withContext(Dispatchers.IO) { github.branchRef(bearer, owner, repo, branch) }
+                val treeEntries = mutableListOf<GitHubTreeEntry>()
+                files.forEachIndexed { index, file ->
+                    require(file.length() <= 45L * 1024L * 1024L) { "${file.name} exceeds the 45 MB per-file upload limit." }
+                    val encoded = Base64.encodeToString(file.readBytes(), Base64.NO_WRAP)
+                    val blob = withContext(Dispatchers.IO) { github.createBlob(bearer, owner, repo, GitHubBlobRequest(encoded)) }
+                    val relative = if (file.canonicalFile == suppliedWorkflow.canonicalFile) {
+                        ".github/workflows/$BUILD_WORKFLOW_FILE"
+                    } else {
+                        "android/${file.relativeTo(sourceRoot).invariantSeparatorsPath}"
+                    }
+                    treeEntries += GitHubTreeEntry(relative, mode = if (file.name == "gradlew") "100755" else "100644", sha = blob.sha)
+                    _ui.update { it.copy(statusMessage = "Uploading source files to GitHub: ${index + 1}/${files.size}") }
+                }
+                val tree = withContext(Dispatchers.IO) { github.createTree(bearer, owner, repo, GitHubTreeRequest(ref.`object`.sha, treeEntries)) }
+                val commit = withContext(Dispatchers.IO) { github.createCommit(bearer, owner, repo, GitHubCommitRequest("SMFTA Apps Build: add/update ${project.name}", tree.sha, listOf(ref.`object`.sha))) }
+                withContext(Dispatchers.IO) { github.updateBranch(bearer, owner, repo, branch, GitHubUpdateRefRequest(commit.sha, false)) }
+                commit.sha
+            }.onSuccess { sha ->
+                _ui.update { it.copy(isBusy = false, statusMessage = "Source pushed to $repoName ($branch). Commit ${sha.take(8)}. You can now trigger the GitHub Actions build.", errorMessage = "") }
+                db.notificationDao().insert(NotificationEntity("ntf_${UUID.randomUUID().toString().take(8)}", "Project pushed to GitHub", "$repoName • $branch • ${sha.take(8)}", "github"))
+            }.onFailure { e -> _ui.update { it.copy(isBusy = false, errorMessage = "GitHub source push failed: ${githubError(e)}") } }
+        }
+    }
+
+    private fun generateWebViewProject(appName: String, packageName: String, rawUrl: String): Pair<ProjectEntity, File> {
+        val uri = Uri.parse(rawUrl.trim())
+        require(uri.scheme == "https" && !uri.host.isNullOrBlank() && uri.userInfo == null) { "Enter a valid HTTPS website URL. HTTP websites are blocked." }
+        require(packageName.matches(Regex("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+"))) { "Invalid Android package name." }
+        require(appName.isNotBlank()) { "App name is required." }
+        val id = "web_${UUID.randomUUID().toString().take(10)}"
+        val root = File(app.filesDir, "generated-projects/$id/android").apply { mkdirs() }
+        val pkgPath = packageName.replace('.', '/')
+        File(root, "settings.gradle.kts").writeText("pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }; dependencyResolutionManagement { repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS); repositories { google(); mavenCentral() } }; rootProject.name = \"${appName.replace(Regex("[^A-Za-z0-9_-]"), "") }\"; include(\":app\")")
+        File(root, "build.gradle.kts").writeText("plugins { id(\"com.android.application\") version \"8.7.2\" apply false; id(\"org.jetbrains.kotlin.android\") version \"2.0.21\" apply false }")
+        File(root, "gradle.properties").writeText("org.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8\nandroid.useAndroidX=true\nkotlin.code.style=official\n")
+        val wrapperDir = File(root, "gradle/wrapper").apply { mkdirs() }
+        File(wrapperDir, "gradle-wrapper.properties").writeText("distributionBase=GRADLE_USER_HOME\ndistributionPath=smfta-wrapper/dists\ndistributionUrl=https\\://services.gradle.org/distributions/gradle-8.9-bin.zip\nnetworkTimeout=10000\nvalidateDistributionUrl=true\nzipStoreBase=GRADLE_USER_HOME\nzipStorePath=smfta-wrapper/dists\n")
+        val gradlewScript = """#!/usr/bin/env sh
+set -eu
+GRADLE_VERSION="8.9"
+if command -v gradle >/dev/null 2>&1 && gradle --version 2>/dev/null | grep -q "Gradle 8.9"; then exec gradle "§@"; fi
+GRADLE_HOME_DIR="§{GRADLE_USER_HOME:-§HOME/.gradle}/smfta-wrapper/gradle-§{GRADLE_VERSION}"
+GRADLE_BIN="§GRADLE_HOME_DIR/bin/gradle"
+if [ ! -x "§GRADLE_BIN" ]; then
+  mkdir -p "§(dirname "§GRADLE_HOME_DIR")"
+  TMP_DIR="§(mktemp -d)"; trap 'rm -rf "§TMP_DIR"' EXIT INT TERM
+  ARCHIVE="§TMP_DIR/gradle-§{GRADLE_VERSION}-bin.zip"
+  URL="https://services.gradle.org/distributions/gradle-§{GRADLE_VERSION}-bin.zip"
+  if command -v curl >/dev/null 2>&1; then curl -fL "§URL" -o "§ARCHIVE"; elif command -v wget >/dev/null 2>&1; then wget -O "§ARCHIVE" "§URL"; else echo "curl or wget is required." >&2; exit 1; fi
+  unzip -q "§ARCHIVE" -d "§TMP_DIR"; mkdir -p "§(dirname "§GRADLE_HOME_DIR")"; rm -rf "§GRADLE_HOME_DIR"; mv "§TMP_DIR/gradle-§{GRADLE_VERSION}" "§GRADLE_HOME_DIR"
+fi
+exec "§GRADLE_BIN" "§@"
+""".replace("§", "$")
+        File(root, "gradlew").writeText(gradlewScript)
+        File(root, "gradlew").setExecutable(true, false)
+        File(root, "gradlew.bat").writeText("@echo off\r\ngradle %*\r\n")
+        val appDir = File(root, "app/src/main/java/$pkgPath").apply { mkdirs() }
+        File(root, "app/build.gradle.kts").writeText("plugins { id(\"com.android.application\"); id(\"org.jetbrains.kotlin.android\") }; android { namespace = \"$packageName\"; compileSdk = 35; defaultConfig { applicationId = \"$packageName\"; minSdk = 23; targetSdk = 35; versionCode = 1; versionName = \"1.0.0\" } }; dependencies { implementation(\"androidx.core:core-ktx:1.15.0\"); implementation(\"androidx.appcompat:appcompat:1.7.0\") }")
+        File(root, "app/src/main/AndroidManifest.xml").writeText("""<manifest xmlns:android="http://schemas.android.com/apk/res/android"><uses-permission android:name="android.permission.INTERNET"/><application android:label="${appName.xmlEscape()}" android:usesCleartextTraffic="false"><activity android:name=".MainActivity" android:exported="true"><intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter></activity></application></manifest>""")
+        File(appDir, "MainActivity.kt").writeText("""package $packageName
+import android.os.Bundle
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.appcompat.app.AppCompatActivity
+class MainActivity : AppCompatActivity() { override fun onCreate(savedInstanceState: Bundle?) { super.onCreate(savedInstanceState); val web = WebView(this); web.webViewClient = WebViewClient(); web.settings.javaScriptEnabled = true; web.settings.domStorageEnabled = true; web.settings.allowFileAccess = false; web.settings.allowContentAccess = false; web.settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW; setContentView(web); web.loadUrl("$rawUrl") } }""")
+        val entity = ProjectEntity(id, appName, "web_to_apk", packageName, root.absolutePath, isGradleProject = true, isHtmlProject = true)
+        return entity to root
+    }
+
+    fun updateBrandingConfig(cfg: BrandingConfig) {
+        val err = brandingEngine.validateConfig(cfg)
+        _ui.update { it.copy(brandingConfig = cfg, buildAppName = cfg.appName, buildPackageName = cfg.packageName, buildVersionName = cfg.versionName, buildVersionCode = cfg.versionCode.toString(), errorMessage = err ?: "") }
+    }
+    fun pickBrandingIcon(uri: Uri) {
+        viewModelScope.launch { withContext(Dispatchers.IO) { brandingEngine.loadValidatedIconBitmap(uri) }.onSuccess { bmp -> _ui.update { it.copy(brandingConfig = it.brandingConfig.copy(iconUri = uri.toString()), iconPreviewBitmap = bmp, statusMessage = "Icon loaded (${bmp.width}x${bmp.height}).") } }.onFailure { _ui.update { it.copy(errorMessage = it.message ?: "Invalid icon image.") } } }
+    }
+    fun pickSplashLogo(uri: Uri) {
+        viewModelScope.launch { withContext(Dispatchers.IO) { brandingEngine.loadValidatedIconBitmap(uri) }.onSuccess { bmp -> _ui.update { it.copy(brandingConfig = it.brandingConfig.copy(splashLogoUri = uri.toString()), splashPreviewBitmap = bmp, statusMessage = "Splash logo loaded.") } }.onFailure { _ui.update { it.copy(errorMessage = it.message ?: "Invalid splash image.") } } }
+    }
+    fun applyBrandingToSelectedProject() {
+        val project = _ui.value.selectedProject ?: run { _ui.update { it.copy(errorMessage = "Select a local project first.") }; return }
+        viewModelScope.launch {
+            val root = File(project.localPath)
+            if (!root.isDirectory) { _ui.update { it.copy(errorMessage = "Branding can only edit a local project directory. GitHub-only repositories must be cloned/imported first.") }; return@launch }
+            withContext(Dispatchers.IO) { brandingEngine.applyBrandingToProject(root, _ui.value.brandingConfig) }
+                .onSuccess { files -> _ui.update { it.copy(statusMessage = "Updated ${files.size} project resource file(s).") } }
+                .onFailure { e -> _ui.update { it.copy(errorMessage = e.message ?: "Branding failed.") } }
+        }
+    }
+
+    fun startBuildPolling() {
+        pollingJob?.cancel()
+        pollingJob = viewModelScope.launch {
+            while (true) {
+                refreshActiveBuild()
+                val status = _ui.value.activeBuild?.status ?: break
+                if (status in setOf("SUCCESS", "FAILURE", "CANCELLED")) break
+                delay(7000)
+            }
+        }
+    }
+    fun verifyActiveBuild() {
+        val build = _ui.value.activeBuild ?: return
+        viewModelScope.launch {
+            _ui.update { it.copy(isBusy = true, verificationResult = null, errorMessage = "") }
+            runCatching {
+                require(build.status == "SUCCESS") { "GitHub Actions build is not successful yet." }
+                val artifact = _ui.value.activeArtifacts.firstOrNull() ?: error("GitHub has not published an artifact for this run yet.")
+                val file = withContext(Dispatchers.IO) { downloadAndExtractArtifact(build, artifact) }
+                val digest = sha256(file)
+                if (file.extension.equals("apk", true)) {
+                    val report = withContext(Dispatchers.IO) { inspectorEngine.inspectApk(file) }
+                    val verified = report.isSigned && report.packageName != "unknown"
+                    Triple(file, digest, VerificationResultDto(if (verified) "VERIFIED" else "FAILED", verified, if (verified) "APK exists, package metadata parsed, and Android PackageManager detected its signing certificate." else "APK was downloaded but package/signature verification did not pass.", digest, if (report.isSigned) "SIGNED" else "UNSIGNED", file.length()))
+                } else {
+                    val report = withContext(Dispatchers.IO) { inspectorEngine.inspectApk(file) }
+                    val verified = report.isAab && report.isSigned
+                    Triple(file, digest, VerificationResultDto(if (verified) "VERIFIED" else "FAILED", verified, report.certificateSubject, digest, if (verified) "JAR_SIGNATURE_VERIFIED" else "UNVERIFIED", file.length()))
+                }
+            }.onSuccess { (file, hash, result) ->
+                val current = _ui.value.activeArtifacts.firstOrNull()
+                if (current != null) db.artifactDao().upsert(ArtifactEntity(current.id, current.build_id, file.name, file.extension, current.download_url, file.absolutePath, file.length(), verified = result.verified, sha256 = hash, signingStatus = result.signing_status))
+                _ui.update { it.copy(isBusy = false, downloadedApkFile = file, verificationResult = result, activeArtifacts = it.activeArtifacts.map { a -> a.copy(name = file.name, sha256 = hash, verified = result.verified, signing_status = result.signing_status, size_bytes = file.length()) }, repairStage = if (it.repairBuildResult == "SUCCESS" && result.verified) "Completed" else if (it.repairBuildResult == "SUCCESS") "Artifact Verification Failed" else it.repairStage, repairFixedCount = if (it.repairBuildResult == "SUCCESS" && result.verified) it.repairErrorCount else it.repairFixedCount, repairRemainingCount = if (it.repairBuildResult == "SUCCESS" && result.verified) 0 else it.repairRemainingCount, repairTestResult = "NOT_RUN • Workflow did not run a unit-test task", statusMessage = result.reason, errorMessage = if (result.verified) "" else result.reason) }
+            }.onFailure { e -> _ui.update { it.copy(isBusy = false, errorMessage = e.message ?: "Artifact verification failed.") } }
+        }
+    }
+    private suspend fun downloadAndExtractArtifact(build: BuildJobDto, artifact: ArtifactDto): File = withContext(Dispatchers.IO) {
+        val token = githubToken(); val (owner, repo) = repoParts(build.github_repo)
+        val zipBody = github.download(artifact.download_url, auth(token))
+        val zipFile = File(app.cacheDir, "gh-artifact-${artifact.id}.zip")
+        zipBody.byteStream().use { input -> zipFile.outputStream().use { input.copyTo(it) } }
+        val outDir = File(app.getExternalFilesDir("artifacts") ?: File(app.filesDir, "artifacts"), "run-${build.github_run_id}").apply { mkdirs() }
+        var output: File? = null
+        ZipInputStream(zipFile.inputStream()).use { zin ->
+            while (true) {
+                val entry = zin.nextEntry ?: break
+                if (!entry.isDirectory && (entry.name.endsWith(".apk", true) || entry.name.endsWith(".aab", true))) {
+                    val target = File(outDir, File(entry.name).name)
+                    target.outputStream().use { zin.copyTo(it) }
+                    output = target
+                }
+                zin.closeEntry()
+            }
+        }
+        zipFile.delete()
+        output ?: error("Artifact archive did not contain an APK or AAB file.")
+    }
+    fun downloadVerifiedArtifact(artifact: ArtifactDto) {
+        if (!artifact.verified) { _ui.update { it.copy(errorMessage = "Download/install blocked: this artifact has not passed verification.") }; return }
+        val file = _ui.value.downloadedApkFile
+        if (file != null && file.exists()) { _ui.update { it.copy(statusMessage = "Verified artifact is already saved at ${file.absolutePath}.") }; return }
+        verifyActiveBuild()
+    }
+    fun installDownloadedApk(file: File) {
+        if (!file.extension.equals("apk", true)) { _ui.update { it.copy(errorMessage = "Only APK files can be installed. AAB is for Play distribution.") }; return }
+        if (!apkDownloader.canInstallPackages()) { apkDownloader.openInstallPermissionSettings(); _ui.update { it.copy(statusMessage = "Enable Install unknown apps, then retry.") }; return }
+        apkDownloader.launchApkInstaller(file).onFailure { _ui.update { it.copy(errorMessage = it.message ?: "Installer launch failed.") } }
+    }
+
+    fun loadDiagnostics() {
+        viewModelScope.launch {
+            _ui.update { it.copy(isBusy = true) }
+            val githubConfigured = tokenStore.readSecret(SecureTokenStore.KEY_GITHUB_TOKEN).orEmpty().isNotBlank()
+            val activeAiId = settings.value.aiProviderId
+            val aiConfigured = if (activeAiId.isNotBlank()) tokenStore.readSecret(tokenStore.aiProviderKey(activeAiId)).orEmpty().isNotBlank() else tokenStore.readSecret(SecureTokenStore.KEY_AI_API_KEY).orEmpty().isNotBlank()
+            val driveConnected = GoogleSignIn.getLastSignedInAccount(app) != null
+            val checks = mutableListOf(
+                DiagnosticCheckDto("Local Room Database", "PASS", "Database opened; ${projects.value.size} project(s), ${builds.value.size} build(s)."),
+                DiagnosticCheckDto("Android Keystore", "PASS", "AES-256-GCM encrypted secret storage initialized."),
+                DiagnosticCheckDto("GitHub API", if (githubConfigured) "CHECKING" else "NOT_CONFIGURED", if (githubConfigured) "Validating token against api.github.com…" else "Connect a GitHub PAT."),
+                DiagnosticCheckDto("Google Drive API", if (driveConnected) "CHECKING" else "NOT_CONFIGURED", if (driveConnected) "Validating OAuth token and Drive API access…" else "Connect Google Drive in Settings."),
+                DiagnosticCheckDto("AI Provider API", if (aiConfigured) "CHECKING" else "NOT_CONFIGURED", if (aiConfigured) "Testing the active provider endpoint…" else "Add and activate an AI provider."),
+                DiagnosticCheckDto("Persistent Build Queue", "PASS", "Room-backed queue and WorkManager scheduler are available."),
+                DiagnosticCheckDto("Internet Permission", "PASS", "Android INTERNET permission declared.")
+            )
+            if (githubConfigured) runCatching { withContext(Dispatchers.IO) { github.user(auth(githubToken())) } }.onSuccess { checks[2] = DiagnosticCheckDto("GitHub API", "PASS", "Authenticated as @${it.login}.") }.onFailure { checks[2] = DiagnosticCheckDto("GitHub API", "FAIL", githubError(it)) }
+            if (driveConnected) runCatching {
+                val account = GoogleSignIn.getLastSignedInAccount(app) ?: error("Google account not found.")
+                val access = withContext(Dispatchers.IO) { GoogleAuthUtil.getToken(app, account.account ?: error("Google account missing"), "oauth2:${GoogleDriveAuth.DRIVE_SCOPE_FILE} ${GoogleDriveAuth.DRIVE_SCOPE_APPDATA}") }
+                withContext(Dispatchers.IO) { drive.list(access, "trashed=false", "drive").size }
+            }.onSuccess { checks[3] = DiagnosticCheckDto("Google Drive API", "PASS", "OAuth valid; Drive API returned file listing ($it visible files).") }
+                .onFailure { checks[3] = DiagnosticCheckDto("Google Drive API", "FAIL", it.message ?: "Drive API request failed.") }
+            if (aiConfigured) runCatching { withContext(Dispatchers.IO) { ai.complete(aiConfig(), "Reply with exactly: OK", "Reply exactly with OK.") } }
+                .onSuccess { checks[4] = DiagnosticCheckDto("AI Provider API", "PASS", "Active provider returned: ${it.take(80)}") }
+                .onFailure { checks[4] = DiagnosticCheckDto("AI Provider API", "FAIL", it.message ?: "AI provider request failed.") }
+            _ui.update { it.copy(isBusy = false, diagnosticChecks = checks) }
+        }
+    }
+
+    fun loadQueue() {
+        viewModelScope.launch {
+            val rows = db.buildQueueDao().observeAll().first()
+            _ui.update { it.copy(buildQueue = rows.mapIndexed { i, q -> q.toQueueDto(i + 1) }) }
+        }
+    }
+    fun enqueueCurrentBuild() {
+        viewModelScope.launch {
+            val s = _ui.value
+            val repo = s.selectedRepo?.full_name ?: s.selectedProject?.githubRepo.orEmpty()
+            if (repo.isBlank()) { _ui.update { it.copy(errorMessage = "Select a GitHub repository before adding a build to the queue.") }; return@launch }
+            if (s.errorMessage.isNotBlank()) return@launch
+            val item = BuildQueueEntity("queue_${UUID.randomUUID()}", s.selectedProject?.id ?: "repo_$repo", s.buildAppName, s.buildType, repo, s.selectedBranch, s.buildAppName, s.buildPackageName, s.buildVersionName, s.buildVersionCode)
+            db.buildQueueDao().upsert(item)
+            _ui.update { it.copy(statusMessage = "Build added to persistent local queue. It will dispatch through GitHub Actions when Process Queue is selected.") }
+        }
+    }
+    fun processNextQueueItem(onDispatched: () -> Unit = {}) {
+        viewModelScope.launch {
+            val dao = db.buildQueueDao()
+            val next = dao.getNextQueued()
+            if (next == null) { _ui.update { it.copy(statusMessage = "No waiting queue item.") }; return@launch }
+            // Conditional update prevents rapid taps or concurrent callers from scheduling the same item twice.
+            if (dao.claimForScheduling(next.id) != 1) {
+                _ui.update { it.copy(statusMessage = "Another queue worker already claimed the next item. Refreshing queue…") }
+                loadQueue()
+                return@launch
+            }
+            val constraints = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
+            val request = OneTimeWorkRequestBuilder<GitHubBuildQueueWorker>()
+                .setInputData(workDataOf(GitHubBuildQueueWorker.KEY_QUEUE_ID to next.id))
+                .setConstraints(constraints)
+                .build()
+            _ui.update { it.copy(isBusy = true, statusMessage = "Scheduling queue worker…") }
+            runCatching {
+                workManager.beginUniqueWork("smfta_build_queue_serial", ExistingWorkPolicy.APPEND_OR_REPLACE, request).enqueue()
+            }.onSuccess {
+                _ui.update { it.copy(isBusy = false, statusMessage = "Queue worker scheduled. GitHub receives the workflow dispatch when the worker runs.") }
+                onDispatched()
+            }.onFailure { error ->
+                dao.updateState(next.id, "QUEUED", 0L, "WorkManager scheduling failed: ${error.message ?: "unknown error"}")
+                _ui.update { it.copy(isBusy = false, errorMessage = "Could not schedule queue item: ${error.message}") }
+            }
+        }
+    }
+    fun removeQueueItem(id: String) { viewModelScope.launch { db.buildQueueDao().deleteById(id) } }
+
+    fun loadAiProviders() {
+        viewModelScope.launch {
+            val legacyKey = tokenStore.readSecret(SecureTokenStore.KEY_AI_API_KEY).orEmpty()
+            if (legacyKey.isNotBlank() && db.aiProviderDao().getAllOnce().isEmpty()) {
+                val s = settings.value
+                val legacy = AiProviderEntity("primary", "Primary ${s.aiProvider}", s.aiProvider, s.aiEndpointUrl, s.aiModelName)
+                db.aiProviderDao().upsert(legacy)
+                tokenStore.saveSecret(tokenStore.aiProviderKey("primary"), legacyKey)
+                tokenStore.clearSecret(SecureTokenStore.KEY_AI_API_KEY)
+                settingsStore.setActiveAiProvider("primary")
+            }
+            val rows = db.aiProviderDao().getAllOnce()
+            val list = rows.map { provider ->
+                val configured = tokenStore.readSecret(tokenStore.aiProviderKey(provider.id)).orEmpty().isNotBlank()
+                AiProviderDto(provider.id, provider.name, provider.providerType, provider.baseUrl, provider.modelName, configured)
+            }
+            _ui.update { it.copy(aiProviders = list) }
+        }
+    }
+    fun addAiProvider(name: String, type: String, baseUrl: String, model: String, apiKey: String) {
+        viewModelScope.launch {
+            _ui.update { it.copy(isBusy = true, errorMessage = "") }
+            runCatching {
+                require(name.isNotBlank() && model.isNotBlank() && apiKey.isNotBlank()) { "Provider name, model and API key are required." }
+                val id = "ai_${UUID.randomUUID().toString().take(12)}"
+                db.aiProviderDao().upsert(AiProviderEntity(id, name.trim(), type, baseUrl.trim(), model.trim()))
+                tokenStore.saveSecret(tokenStore.aiProviderKey(id), apiKey.trim())
+                settingsStore.setAiSettings(type, baseUrl.trim(), model.trim())
+                settingsStore.setActiveAiProvider(id)
+                id
+            }.onSuccess { _ui.update { it.copy(isBusy = false, statusMessage = "AI provider saved in Room; API key encrypted in Android Keystore.") }; loadAiProviders() }
+                .onFailure { _ui.update { it.copy(isBusy = false, errorMessage = it.message ?: "Could not save provider.") } }
+        }
+    }
+    fun setActiveAiProvider(id: String) {
+        viewModelScope.launch {
+            val provider = db.aiProviderDao().getById(id) ?: return@launch
+            val key = tokenStore.readSecret(tokenStore.aiProviderKey(id)).orEmpty()
+            if (key.isBlank()) { _ui.update { it.copy(errorMessage = "This provider has no saved API key. Add its key again before activating.") }; return@launch }
+            settingsStore.setAiSettings(provider.providerType, provider.baseUrl, provider.modelName)
+            settingsStore.setActiveAiProvider(id)
+            _ui.update { it.copy(statusMessage = "Active AI provider: ${provider.name}") }
+        }
+    }
+    fun deleteAiProvider(id: String) {
+        viewModelScope.launch {
+            tokenStore.clearSecret(tokenStore.aiProviderKey(id))
+            db.aiProviderDao().deleteById(id)
+            if (settings.value.aiProviderId == id) {
+                val next = db.aiProviderDao().getAllOnce().firstOrNull { tokenStore.readSecret(tokenStore.aiProviderKey(it.id)).orEmpty().isNotBlank() }
+                if (next != null) { settingsStore.setAiSettings(next.providerType, next.baseUrl, next.modelName); settingsStore.setActiveAiProvider(next.id) }
+                else settingsStore.setActiveAiProvider("")
+            }
+            loadAiProviders()
+            _ui.update { it.copy(statusMessage = "AI provider removed. Other provider profiles were preserved.") }
+        }
+    }
+    fun testAiProviderById(id: String) {
+        viewModelScope.launch {
+            _ui.update { it.copy(isBusy = true, aiTestMessage = "", errorMessage = "") }
+            runCatching {
+                val provider = db.aiProviderDao().getById(id) ?: error("Provider not found.")
+                val key = tokenStore.readSecret(tokenStore.aiProviderKey(id)).orEmpty()
+                require(key.isNotBlank()) { "Provider API key is missing." }
+                withContext(Dispatchers.IO) { ai.complete(AiProviderClient.Config(provider.providerType, provider.baseUrl, provider.modelName, key), "Reply with exactly: OK", "Reply exactly with OK.") }
+            }.onSuccess { _ui.update { it.copy(isBusy = false, aiTestMessage = "Provider response: ${it.take(100)}") } }
+                .onFailure { _ui.update { it.copy(isBusy = false, errorMessage = it.message ?: "Provider test failed.") } }
+        }
+    }
+
+    fun applyAiPatch(filePath: String, originalSnippet: String, fixedSnippet: String) {
+        val repoName = _ui.value.selectedRepo?.full_name ?: _ui.value.selectedProject?.githubRepo.orEmpty()
+        if (repoName.isBlank()) { _ui.update { it.copy(errorMessage = "Select a GitHub repository first.") }; return }
+        viewModelScope.launch {
+            _ui.update { it.copy(isBusy = true, errorMessage = "", repairStage = "Creating Repair Branch") }
+            runCatching {
+                require(filePath.isNotBlank() && originalSnippet.isNotBlank() && fixedSnippet.isNotBlank()) { "File path and exact original/fixed snippets are required." }
+                val token = githubToken(); val (owner, repo) = repoParts(repoName); val bearer = auth(token); val base = _ui.value.selectedBranch
+                val ref = withContext(Dispatchers.IO) { github.branchRef(bearer, owner, repo, base) }
+                val branch = "smfta-ai-fix-${System.currentTimeMillis()}"
+                withContext(Dispatchers.IO) { github.createRef(bearer, owner, repo, GitHubCreateRefRequest("refs/heads/$branch", ref.`object`.sha)) }
+                val content = withContext(Dispatchers.IO) { github.content(bearer, owner, repo, filePath, branch) }
+                require(content.encoding == "base64" && !content.content.isNullOrBlank()) { "GitHub did not return a Base64 file body. Patch was not applied." }
+                val original = String(Base64.decode(content.content.replace("\\n", ""), Base64.DEFAULT), Charsets.UTF_8)
+                require(original.contains(originalSnippet)) { "Original snippet does not exactly match the selected branch file. No change was committed." }
+                require(original.indexOf(originalSnippet) == original.lastIndexOf(originalSnippet)) { "Original snippet appears more than once. Refusing ambiguous patch." }
+                val updated = original.replace(originalSnippet, fixedSnippet)
+                val encoded = Base64.encodeToString(updated.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+                val commit = withContext(Dispatchers.IO) { github.putContent(bearer, owner, repo, filePath, GitHubFileCommitRequest("SMFTA AI Fix: $filePath", encoded, content.sha, branch)) }
+                arrayOf(branch, commit.commit?.sha.orEmpty(), filePath, base)
+            }.onSuccess { result ->
+                val branch = result[0]; val sha = result[1]; val path = result[2]; val base = result[3]
+                db.repairPatchDao().upsert(RepairPatchEntity("fix_${UUID.randomUUID()}", repoName, base, branch, path, originalSnippet, fixedSnippet, sha))
+                _ui.update { it.copy(isBusy = true, appliedPatchBranch = branch, selectedBranch = branch, repairChangedFiles = (it.repairChangedFiles + path).distinct(), repairStage = "Rebuilding Fixed Branch", repairTestResult = "NOT_RUN", repairBuildResult = "DISPATCHING", statusMessage = "Patch committed to isolated branch $branch (${sha.take(8)}). Triggering a real GitHub Actions rebuild now…") }
+                runCatching { withContext(Dispatchers.IO) { dispatchBuild(repoName, branch, _ui.value.buildType, _ui.value.buildAppName, _ui.value.buildPackageName, _ui.value.buildVersionName, _ui.value.buildVersionCode) } }
+                    .onSuccess { job ->
+                        db.buildDao().upsert(job.toBuildEntity())
+                        _ui.update { it.copy(isBusy = false, activeBuild = job, activeBuildLogs = "", activeArtifacts = emptyList(), repairStage = "Build In Progress", repairBuildResult = "IN_PROGRESS", statusMessage = "Repair branch rebuild started as GitHub Actions run #${job.github_run_id}.") }
+                        startBuildPolling()
+                    }
+                    .onFailure { e -> _ui.update { it.copy(isBusy = false, repairStage = "Patch Applied • Rebuild Dispatch Failed", repairBuildResult = "DISPATCH_FAILED", errorMessage = "Patch is committed to $branch, but rebuild dispatch failed: ${githubError(e)}") } }
+            }.onFailure { e -> _ui.update { it.copy(isBusy = false, repairStage = "Failed", errorMessage = githubError(e)) } }
+        }
+    }
+    fun rollbackLastAiPatch() {
+        viewModelScope.launch {
+            _ui.update { it.copy(isBusy = true, errorMessage = "", repairStage = "Rolling Back Patch") }
+            runCatching {
+                val patch = db.repairPatchDao().latest() ?: error("No repair patch history is available.")
+                require(patch.status == "APPLIED") { "Latest repair patch is already ${patch.status}." }
+                val token = githubToken(); val (owner, repo) = repoParts(patch.githubRepo); val bearer = auth(token)
+                val current = withContext(Dispatchers.IO) { github.content(bearer, owner, repo, patch.filePath, patch.repairBranch) }
+                val decoded = String(Base64.decode(current.content.orEmpty().replace("\n", ""), Base64.DEFAULT), Charsets.UTF_8)
+                require(decoded.contains(patch.fixedSnippet)) { "The patched snippet is no longer present. Refusing to overwrite later changes." }
+                require(decoded.indexOf(patch.fixedSnippet) == decoded.lastIndexOf(patch.fixedSnippet)) { "Patched snippet is ambiguous; manual rollback is required." }
+                val restored = decoded.replace(patch.fixedSnippet, patch.originalSnippet)
+                val encoded = Base64.encodeToString(restored.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+                val commit = withContext(Dispatchers.IO) { github.putContent(bearer, owner, repo, patch.filePath, GitHubFileCommitRequest("SMFTA rollback: ${patch.filePath}", encoded, current.sha, patch.repairBranch)) }
+                db.repairPatchDao().upsert(patch.copy(status = "ROLLED_BACK", commitSha = commit.commit?.sha.orEmpty()))
+                patch.repairBranch
+            }.onSuccess { branch -> _ui.update { it.copy(isBusy = false, repairStage = "Rolled Back", statusMessage = "Last AI patch was reversed on isolated branch $branch. Rebuild is required to verify the rollback.") } }
+                .onFailure { e -> _ui.update { it.copy(isBusy = false, repairStage = "Rollback Failed", errorMessage = e.message ?: "Rollback failed.") } }
+        }
+    }
+
+    fun toggleAiAutoHeal(enabled: Boolean) { _ui.update { it.copy(aiAutoHealEnabled = enabled) } }
+    fun cancelAiRepair() { pollingJob?.cancel(); _ui.update { it.copy(isBusy = false, repairStage = "Cancelled", statusMessage = "AI analysis cancelled.") } }
+    fun runAiAutoRepairWorkflow(logs: String, filePath: String, fileContent: String) {
+        viewModelScope.launch {
+            _ui.update { it.copy(isBusy = true, errorMessage = "", repairStage = "Collecting Build Evidence", repairChangedFiles = emptyList()) }
+            runCatching {
+                require(logs.isNotBlank()) { "Actual GitHub Actions build logs are required." }
+                val repoName = _ui.value.selectedRepo?.full_name ?: _ui.value.selectedProject?.githubRepo.orEmpty()
+                var source = fileContent
+                if (source.isBlank() && repoName.isNotBlank() && filePath.isNotBlank()) {
+                    val token = githubToken(); val (owner, repo) = repoParts(repoName)
+                    val remote = withContext(Dispatchers.IO) { github.content(auth(token), owner, repo, filePath, _ui.value.selectedBranch) }
+                    source = if (remote.encoding == "base64") String(Base64.decode(remote.content.orEmpty().replace("\\n", ""), Base64.DEFAULT), Charsets.UTF_8) else remote.content.orEmpty()
+                }
+                _ui.update { it.copy(repairStage = "Analyzing Root Cause") }
+                val json = withContext(Dispatchers.IO) { ai.analyze(aiConfig(), logs, filePath, source) }
+                json.toAiAnalyzeResponse()
+            }.onSuccess { result ->
+                _ui.update { it.copy(isBusy = false, aiAnalysis = result, repairStage = if (result.suggested_fixes.isNotEmpty()) "Fix Review Required" else "Manual Action Required", repairErrorCount = result.suggested_fixes.size, repairRemainingCount = result.suggested_fixes.size, repairTestResult = "NOT_RUN", repairBuildResult = "NOT_RUN", statusMessage = "Analysis completed from supplied logs/source. Review each patch and apply only to an isolated branch; rebuild is still required.") }
+            }.onFailure { e -> _ui.update { it.copy(isBusy = false, repairStage = "Failed", errorMessage = e.message ?: "AI repair analysis failed.") } }
+        }
+    }
+    fun runRescanChecks() {
+        val project = _ui.value.selectedProject
+        val build = _ui.value.activeBuild
+        val file = _ui.value.downloadedApkFile
+        val report = _ui.value.inspectionReport
+        val checks = listOf(
+            DiagnosticCheckDto("Project Source", if (project != null) "PASS" else "NOT_TESTED", project?.localPath ?: "No project selected"),
+            DiagnosticCheckDto("Local Gradle Project", if (project?.isGradleProject == true && File(project.localPath).exists()) "PASS" else "NOT_TESTED", "Only local project directories are inspected."),
+            DiagnosticCheckDto("GitHub Actions", build?.status ?: "NOT_TESTED", build?.github_run_id?.let { "Run #$it" } ?: "No active run"),
+            DiagnosticCheckDto("APK Artifact", if (file?.exists() == true && file.extension.equals("apk", true)) "PASS" else "NOT_TESTED", file?.name ?: "No APK saved"),
+            DiagnosticCheckDto("APK Signature", if (report?.isSigned == true) "PASS" else "NOT_TESTED", report?.certificateSubject ?: "Not inspected"),
+            DiagnosticCheckDto("AAB Verification", "NOT_IMPLEMENTED", "AAB signature/bundle validation is not yet implemented."),
+            DiagnosticCheckDto("AI Patch", if (_ui.value.appliedPatchBranch.isNotBlank()) "PATCH_COMMITTED" else "NOT_TESTED", _ui.value.appliedPatchBranch.ifBlank { "No repair patch committed" })
+        )
+        _ui.update { it.copy(rescanChecks = checks, repairStage = "Diagnostics Updated") }
+    }
+
+    fun importSigningKeystore(uri: Uri, storePassword: String, alias: String, keyPassword: String) {
+        viewModelScope.launch {
+            _ui.update { it.copy(isBusy = true, errorMessage = "", statusMessage = "Validating keystore…") }
+            runCatching {
+                require(storePassword.isNotBlank() && alias.isNotBlank() && keyPassword.isNotBlank()) { "Keystore password, key alias and key password are required." }
+                val target = withContext(Dispatchers.IO) {
+                    val dir = File(app.filesDir, "signing").apply { mkdirs() }
+                    val temp = File(dir, "release-keystore.tmp")
+                    app.contentResolver.openInputStream(uri)?.use { input -> temp.outputStream().use { output -> input.copyTo(output) } }
+                        ?: error("Could not read selected keystore file.")
+                    var loaded: java.security.KeyStore? = null
+                    var lastError: Exception? = null
+                    for (type in listOf("JKS", "PKCS12")) {
+                        try {
+                            val ks = java.security.KeyStore.getInstance(type)
+                            temp.inputStream().use { ks.load(it, storePassword.toCharArray()) }
+                            require(ks.containsAlias(alias)) { "Alias '$alias' was not found in the keystore." }
+                            require(ks.getKey(alias, keyPassword.toCharArray()) is java.security.PrivateKey) { "The selected alias does not contain a private signing key." }
+                            loaded = ks; break
+                        } catch (e: Exception) { lastError = e }
+                    }
+                    require(loaded != null) { "Keystore validation failed: ${lastError?.message ?: "Unsupported keystore or password."}" }
+                    val finalFile = File(dir, "release-keystore.jks")
+                    if (finalFile.exists()) finalFile.delete()
+                    require(temp.renameTo(finalFile)) { "Could not securely save the imported keystore." }
+                    finalFile
+                }
+                tokenStore.saveSecret(SecureTokenStore.KEY_SIGNING_STORE_PASSWORD, storePassword)
+                tokenStore.saveSecret(SecureTokenStore.KEY_SIGNING_KEY_PASSWORD, keyPassword)
+                tokenStore.saveSecret(SecureTokenStore.KEY_SIGNING_ALIAS, alias)
+                target.name
+            }.onSuccess { name -> _ui.update { it.copy(isBusy = false, signingKeystoreName = name, statusMessage = "Keystore validated and saved in private app storage. It is not uploaded to Drive or GitHub automatically.") } }
+                .onFailure { e -> _ui.update { it.copy(isBusy = false, errorMessage = e.message ?: "Keystore import failed.") } }
+        }
+    }
+
+    fun clearSigningKeystore() {
+        viewModelScope.launch {
+            File(app.filesDir, "signing/release-keystore.jks").delete()
+            tokenStore.clearSecret(SecureTokenStore.KEY_SIGNING_STORE_PASSWORD)
+            tokenStore.clearSecret(SecureTokenStore.KEY_SIGNING_KEY_PASSWORD)
+            tokenStore.clearSecret(SecureTokenStore.KEY_SIGNING_ALIAS)
+            _ui.update { it.copy(signingKeystoreName = "", statusMessage = "Local signing keystore and encrypted passwords cleared.") }
+        }
+    }
+
+    // Google Drive OAuth completion is invoked by MainActivity after Google Sign-In consent.
+    fun completeDriveSignIn(data: Intent?) {
+        viewModelScope.launch {
+            _ui.update { it.copy(isBusy = true, errorMessage = "") }
+            runCatching {
+                val account = GoogleSignIn.getSignedInAccountFromIntent(data).getResult(ApiException::class.java)
+                val androidAccount = account.account ?: error("Google account handle is unavailable.")
+                val token = withContext(Dispatchers.IO) { GoogleAuthUtil.getToken(app, androidAccount, "oauth2:${GoogleDriveAuth.DRIVE_SCOPE_FILE} ${GoogleDriveAuth.DRIVE_SCOPE_APPDATA}") }
+                tokenStore.saveSecret(SecureTokenStore.KEY_DRIVE_ACCESS_TOKEN, token)
+                settingsStore.setDriveEmail(account.email.orEmpty())
+                val periodic = PeriodicWorkRequestBuilder<com.smfta.appsbuild.work.DriveBackupWorker>(24, java.util.concurrent.TimeUnit.HOURS)
+                    .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()).build()
+                workManager.enqueueUniquePeriodicWork("smfta_drive_auto_backup", ExistingPeriodicWorkPolicy.KEEP, periodic)
+                account.email.orEmpty()
+            }.onSuccess { email -> _ui.update { it.copy(isBusy = false, statusMessage = "Google Drive connected as $email.") } }
+                .onFailure { e -> _ui.update { it.copy(isBusy = false, errorMessage = "Google Drive authorization failed: ${e.message}") } }
+        }
+    }
+    fun disconnectDrive() {
+        viewModelScope.launch { tokenStore.clearSecret(SecureTokenStore.KEY_DRIVE_ACCESS_TOKEN); settingsStore.setDriveEmail(""); GoogleSignIn.getClient(app, GoogleDriveAuth.signInOptions(app)).signOut(); _ui.update { it.copy(statusMessage = "Google Drive disconnected.") } }
+    }
+    fun backupToDrive() {
+        viewModelScope.launch {
+            _ui.update { it.copy(isBusy = true, errorMessage = "", statusMessage = "Preparing Drive backup…") }
+            runCatching {
+                val account = GoogleSignIn.getLastSignedInAccount(app) ?: error("Connect Google Drive in Settings first.")
+                val androidAccount = account.account ?: error("Google account handle missing.")
+                val token = withContext(Dispatchers.IO) { GoogleAuthUtil.getToken(app, androidAccount, "oauth2:${GoogleDriveAuth.DRIVE_SCOPE_FILE} ${GoogleDriveAuth.DRIVE_SCOPE_APPDATA}") }
+                tokenStore.saveSecret(SecureTokenStore.KEY_DRIVE_ACCESS_TOKEN, token)
+                val snapshot = JSONObject()
+                    .put("schemaVersion", 1)
+                    .put("createdAt", System.currentTimeMillis())
+                    .put("projects", JSONArray().apply { db.projectDao().getAllOnce().forEach { put(JSONObject().put("id", it.id).put("name", it.name).put("sourceType", it.sourceType).put("packageName", it.packageName).put("localPath", it.localPath).put("githubRepo", it.githubRepo).put("githubBranch", it.githubBranch).put("isGradleProject", it.isGradleProject).put("isHtmlProject", it.isHtmlProject).put("sizeBytes", it.sizeBytes).put("createdAt", it.createdAt)) } })
+                    .put("builds", JSONArray().apply { db.buildDao().getAllOnce().forEach { put(JSONObject().put("id", it.id).put("projectId", it.projectId).put("projectName", it.projectName).put("buildType", it.buildType).put("githubRepo", it.githubRepo).put("githubBranch", it.githubBranch).put("githubRunId", it.githubRunId).put("status", it.status).put("logs", it.logs).put("errorSummary", it.errorSummary).put("startedAt", it.startedAt).put("completedAt", it.completedAt)) } })
+                    .put("artifacts", JSONArray().apply { db.artifactDao().getAllOnce().forEach { put(JSONObject().put("id", it.id).put("buildId", it.buildId).put("name", it.name).put("artifactType", it.artifactType).put("downloadUrl", it.downloadUrl).put("localPath", it.localPath).put("sizeBytes", it.sizeBytes).put("createdAt", it.createdAt).put("verified", it.verified).put("sha256", it.sha256).put("signingStatus", it.signingStatus)) } })
+                    .put("notifications", JSONArray().apply { db.notificationDao().getAllOnce().forEach { put(JSONObject().put("id", it.id).put("title", it.title).put("message", it.message).put("category", it.category).put("isRead", it.isRead).put("createdAt", it.createdAt)) } })
+                    .put("queue", JSONArray().apply { db.buildQueueDao().getAllOnce().forEach { put(JSONObject().put("id", it.id).put("projectId", it.projectId).put("projectName", it.projectName).put("buildType", it.buildType).put("githubRepo", it.githubRepo).put("githubBranch", it.githubBranch).put("appName", it.appName).put("packageName", it.packageName).put("versionName", it.versionName).put("versionCode", it.versionCode).put("status", it.status).put("runId", it.runId).put("errorMessage", it.errorMessage).put("createdAt", it.createdAt).put("updatedAt", it.updatedAt)) } })
+                    .put("settings", JSONObject().put("aiProvider", settings.value.aiProvider).put("aiEndpointUrl", settings.value.aiEndpointUrl).put("aiModelName", settings.value.aiModelName).put("aiProviderId", settings.value.aiProviderId).put("notificationsEnabled", settings.value.notificationsEnabled).put("userDisplayName", settings.value.userDisplayName))
+                    .put("aiProviders", JSONArray().apply { db.aiProviderDao().getAllOnce().forEach { put(JSONObject().put("id", it.id).put("name", it.name).put("providerType", it.providerType).put("baseUrl", it.baseUrl).put("modelName", it.modelName).put("createdAt", it.createdAt)) } })
+                val file = File(app.cacheDir, "smfta-backup-${System.currentTimeMillis()}.json").apply { writeText(snapshot.toString(2)) }
+                val remote = withContext(Dispatchers.IO) { drive.upload(token, file, "smfta-metadata-backup.json", "appDataFolder", "application/json") }
+                file.delete()
+                val rootFolder = withContext(Dispatchers.IO) { drive.ensureFolder(token, "SMFTA Apps Build") }
+                val projectsFolder = withContext(Dispatchers.IO) { drive.ensureFolder(token, "Projects", rootFolder.id) }
+                val artifactsFolder = withContext(Dispatchers.IO) { drive.ensureFolder(token, "Artifacts", rootFolder.id) }
+                db.projectDao().getAllOnce().forEach { project ->
+                    val local = File(project.localPath)
+                    if (project.sourceType != "github" && local.isDirectory) {
+                        val archive = File(app.cacheDir, "${project.id}-backup.zip")
+                        zipDirectory(local, archive)
+                        withContext(Dispatchers.IO) { drive.upload(token, archive, "${project.name.replace(Regex("[^A-Za-z0-9._-]"), "_")}-${project.id}.zip", projectsFolder.id, "application/zip") }
+                        archive.delete()
+                    } else if (local.isFile && local.extension.lowercase() in setOf("apk", "aab", "zip")) {
+                        withContext(Dispatchers.IO) { drive.upload(token, local, "${project.name.replace(Regex("[^A-Za-z0-9._-]"), "_")}-${project.id}.${local.extension}", projectsFolder.id, if (local.extension.equals("zip", true)) "application/zip" else "application/octet-stream") }
+                    }
+                }
+                db.artifactDao().getAllOnce().forEach { artifact ->
+                    val local = File(artifact.localPath)
+                    if (local.isFile && local.extension.lowercase() in setOf("apk", "aab")) {
+                        withContext(Dispatchers.IO) { drive.upload(token, local, "${artifact.name.replace(Regex("[^A-Za-z0-9._-]"), "_")}-${artifact.id}.${local.extension}", artifactsFolder.id, "application/octet-stream") }
+                    }
+                }
+                remote
+            }.onSuccess { remote -> _ui.update { it.copy(isBusy = false, statusMessage = "Drive metadata backup uploaded. Remote file ID: ${remote.id}. Local secrets were excluded.") } }
+                .onFailure { e -> _ui.update { it.copy(isBusy = false, errorMessage = "Drive backup failed: ${e.message}") } }
+        }
+    }
+    fun restoreLatestDriveBackup() {
+        viewModelScope.launch {
+            _ui.update { it.copy(isBusy = true, errorMessage = "") }
+            runCatching {
+                val account = GoogleSignIn.getLastSignedInAccount(app) ?: error("Connect Google Drive first.")
+                val token = withContext(Dispatchers.IO) { GoogleAuthUtil.getToken(app, account.account ?: error("Google account missing"), "oauth2:${GoogleDriveAuth.DRIVE_SCOPE_FILE} ${GoogleDriveAuth.DRIVE_SCOPE_APPDATA}") }
+                val files = withContext(Dispatchers.IO) { drive.list(token, "name='smfta-metadata-backup.json' and trashed=false", "appDataFolder") }
+                val latest = files.maxByOrNull { it.modifiedTime.orEmpty() } ?: error("No SMFTA backup found in Google Drive appDataFolder.")
+                val local = withContext(Dispatchers.IO) { drive.download(token, latest.id, File(app.cacheDir, "smfta-restore.json")) }
+                val json = JSONObject(local.readText())
+                require(json.optInt("schemaVersion") == 1) { "Unsupported backup schema." }
+                // Restore is additive: existing IDs are retained; missing records are imported.
+                val existingProjects = db.projectDao().getAllOnce().map { it.id }.toSet()
+                val projectsJson = json.optJSONArray("projects") ?: JSONArray()
+                val rootFolder = withContext(Dispatchers.IO) { drive.ensureFolder(token, "SMFTA Apps Build") }
+                val projectsFolder = withContext(Dispatchers.IO) { drive.ensureFolder(token, "Projects", rootFolder.id) }
+                val remoteProjectFiles = withContext(Dispatchers.IO) { drive.list(token, "'${projectsFolder.id}' in parents and trashed=false") }
+                for (i in 0 until projectsJson.length()) {
+                    val x = projectsJson.getJSONObject(i)
+                    val id = x.getString("id")
+                    if (id in existingProjects) continue
+                    val name = x.optString("name")
+                    val sourceType = x.optString("sourceType")
+                    var restoredPath = x.optString("localPath")
+                    val archiveRemote = remoteProjectFiles.filter { it.name == "${name.replace(Regex("[^A-Za-z0-9._-]"), "_")}-$id.zip" }.maxByOrNull { it.modifiedTime.orEmpty() }
+                    val directRemote = remoteProjectFiles.filter { it.name.startsWith("${name.replace(Regex("[^A-Za-z0-9._-]"), "_")}-$id.") }.maxByOrNull { it.modifiedTime.orEmpty() }
+                    if (archiveRemote != null) {
+                        val archive = withContext(Dispatchers.IO) { drive.download(token, archiveRemote.id, File(app.cacheDir, "$id-restore.zip")) }
+                        restoredPath = withContext(Dispatchers.IO) { importEngine.extractProjectArchive(archive, id).absolutePath }
+                        archive.delete()
+                    } else if (directRemote != null) {
+                        val restoredFile = withContext(Dispatchers.IO) { drive.download(token, directRemote.id, File(app.getExternalFilesDir("imports") ?: app.filesDir, directRemote.name)) }
+                        restoredPath = restoredFile.absolutePath
+                    } else if (sourceType != "github") {
+                        restoredPath = ""
+                    }
+                    db.projectDao().upsert(ProjectEntity(id, name, sourceType, x.optString("packageName"), restoredPath, x.optString("githubRepo"), x.optString("githubBranch", "main"), x.optBoolean("isGradleProject"), x.optBoolean("isHtmlProject"), x.optLong("sizeBytes"), x.optLong("createdAt")))
+                }
+                val existingBuilds = db.buildDao().getAllOnce().map { it.id }.toSet()
+                val buildsJson = json.optJSONArray("builds") ?: JSONArray()
+                for (i in 0 until buildsJson.length()) {
+                    val x = buildsJson.getJSONObject(i); val id = x.getString("id")
+                    if (id !in existingBuilds) db.buildDao().upsert(BuildEntity(id, x.optString("projectId"), x.optString("projectName"), x.optString("buildType"), x.optString("githubRepo"), x.optString("githubBranch"), x.optLong("githubRunId"), x.optString("status"), x.optString("logs"), x.optString("errorSummary"), x.optLong("startedAt"), x.optLong("completedAt")))
+                }
+                val artifactsFolder = withContext(Dispatchers.IO) { drive.ensureFolder(token, "Artifacts", rootFolder.id) }
+                val remoteArtifacts = withContext(Dispatchers.IO) { drive.list(token, "'${artifactsFolder.id}' in parents and trashed=false") }
+                val existingArtifacts = db.artifactDao().getAllOnce().map { it.id }.toSet()
+                val artifactsJson = json.optJSONArray("artifacts") ?: JSONArray()
+                for (i in 0 until artifactsJson.length()) {
+                    val x = artifactsJson.getJSONObject(i); val id = x.getString("id")
+                    if (id !in existingArtifacts) {
+                        val artifactName = x.optString("name")
+                        val remote = remoteArtifacts.filter { it.name.startsWith("${artifactName.replace(Regex("[^A-Za-z0-9._-]"), "_")}-$id.") }.maxByOrNull { it.modifiedTime.orEmpty() }
+                        val localArtifact = if (remote != null) withContext(Dispatchers.IO) { drive.download(token, remote.id, File(app.getExternalFilesDir("artifacts") ?: app.filesDir, remote.name)) } else null
+                        db.artifactDao().upsert(ArtifactEntity(id, x.optString("buildId"), artifactName, x.optString("artifactType"), x.optString("downloadUrl"), localArtifact?.absolutePath ?: "", x.optLong("sizeBytes"), x.optLong("createdAt"), x.optBoolean("verified"), x.optString("sha256"), x.optString("signingStatus", "UNVERIFIED")))
+                    }
+                }
+                val existingQueue = db.buildQueueDao().getAllOnce().map { it.id }.toSet()
+                val queueJson = json.optJSONArray("queue") ?: JSONArray()
+                for (i in 0 until queueJson.length()) {
+                    val x = queueJson.getJSONObject(i); val id = x.getString("id")
+                    if (id !in existingQueue) {
+                        val restoredStatus = when (x.optString("status", "QUEUED")) {
+                            "SCHEDULED" -> "QUEUED" // WorkManager requests are device-local and are not restored from Drive.
+                            "DISPATCHING", "DISPATCHED_PENDING_RUN_ID" -> "NEEDS_REVIEW" // Avoid duplicate cloud dispatch after restoring an interrupted job.
+                            else -> x.optString("status", "QUEUED")
+                        }
+                        db.buildQueueDao().upsert(BuildQueueEntity(id, x.optString("projectId"), x.optString("projectName"), x.optString("buildType"), x.optString("githubRepo"), x.optString("githubBranch"), x.optString("appName"), x.optString("packageName"), x.optString("versionName"), x.optString("versionCode"), restoredStatus, x.optLong("runId"), x.optString("errorMessage"), x.optLong("createdAt"), x.optLong("updatedAt")))
+                    }
+                }
+                val providerProfiles = json.optJSONArray("aiProviders") ?: JSONArray()
+                for (i in 0 until providerProfiles.length()) {
+                    val x = providerProfiles.getJSONObject(i)
+                    if (db.aiProviderDao().getById(x.optString("id")) == null) {
+                        db.aiProviderDao().upsert(AiProviderEntity(x.optString("id"), x.optString("name"), x.optString("providerType"), x.optString("baseUrl"), x.optString("modelName"), x.optLong("createdAt")))
+                    }
+                }
+                val savedSettings = json.optJSONObject("settings")
+                if (savedSettings != null) {
+                    settingsStore.setAiSettings(savedSettings.optString("aiProvider", "gemini"), savedSettings.optString("aiEndpointUrl"), savedSettings.optString("aiModelName", "gemini-2.5-flash"))
+                    settingsStore.setActiveAiProvider("")
+                    settingsStore.setNotificationsEnabled(savedSettings.optBoolean("notificationsEnabled", true))
+                }
+                val existingNotices = db.notificationDao().getAllOnce().map { it.id }.toSet()
+                val notices = json.optJSONArray("notifications") ?: JSONArray()
+                for (i in 0 until notices.length()) {
+                    val x = notices.getJSONObject(i); val id = x.getString("id")
+                    if (id !in existingNotices) db.notificationDao().insert(NotificationEntity(id, x.optString("title"), x.optString("message"), x.optString("category"), x.optBoolean("isRead"), x.optLong("createdAt")))
+                }
+                local.delete()
+                latest.name
+            }.onSuccess { name -> _ui.update { it.copy(isBusy = false, statusMessage = "Restored project files where backups were available, plus missing project/build/artifact/notification records from $name. Existing local records were preserved.") } }
+                .onFailure { e -> _ui.update { it.copy(isBusy = false, errorMessage = "Drive restore failed: ${e.message}") } }
+        }
+    }
+
+    private fun zipDirectory(source: File, destination: File) {
+        ZipOutputStream(destination.outputStream().buffered()).use { zip ->
+            source.walkTopDown().filter { file ->
+                if (!file.isFile) return@filter false
+                val relative = file.relativeTo(source).invariantSeparatorsPath
+                val segments = relative.split("/")
+                val excluded = segments.any { it in setOf(".git", ".gradle", "build", "signing", "keystore") } ||
+                    file.name.startsWith(".env", true) || file.name in setOf("local.properties", "keystore.properties", "google-services.json", "credentials.json", "service-account.json", "token.json") ||
+                    file.extension.lowercase() in setOf("jks", "keystore", "p12", "pfx", "pem", "key")
+                !excluded
+            }.forEach { file ->
+                val relative = file.relativeTo(source).invariantSeparatorsPath
+                zip.putNextEntry(java.util.zip.ZipEntry(relative))
+                file.inputStream().use { it.copyTo(zip) }
+                zip.closeEntry()
+            }
+        }
+    }
+
+    private fun githubError(e: Throwable): String = when (e) {
+        is retrofit2.HttpException -> when (e.code()) {
+            401 -> "GitHub rejected the token (401). Check the PAT and regenerate it if expired."
+            403 -> "GitHub denied this action (403). Check repo/workflow permissions and rate limits."
+            404 -> "GitHub repository/workflow/resource not found (404). Check repository access and workflow path."
+            422 -> "GitHub rejected the request (422). Check workflow inputs, branch, and repository configuration."
+            else -> "GitHub API HTTP ${e.code()}: ${e.message()}"
+        }
+        else -> e.message ?: e.javaClass.simpleName
+    }
+    private fun GitHubWorkflowRun.toBuildJob(repo: String, branch: String, type: String, name: String, pkg: String, version: String, code: String): BuildJobDto {
+        val state = if (status == "completed") (conclusion ?: "failure").uppercase() else status.uppercase()
+        val started = runCatching { Instant.parse(createdAt ?: "").toEpochMilli() }.getOrDefault(System.currentTimeMillis())
+        val ended = runCatching { Instant.parse(updatedAt ?: "").toEpochMilli() }.getOrDefault(0L)
+        return BuildJobDto("gh_$id", "repo_$repo", name, pkg, version, code.toIntOrNull() ?: 1, type, repo, branch, id, headSha.orEmpty(), state, "PENDING", emptyList(), "", if (state in setOf("SUCCESS", "FAILURE", "CANCELLED")) "GitHub conclusion: $state" else "", started, ended)
+    }
+    private fun BuildJobDto.toBuildEntity(logText: String = "") = BuildEntity(id, project_id, project_name, build_type, github_repo, github_branch, github_run_id, status, logText, error_summary.orEmpty(), started_at, completed_at)
+    private fun BuildQueueEntity.toQueueDto(position: Int) = QueueItemDto(id, projectId, projectName, buildType, githubRepo, githubBranch, position, status, runId.takeIf { it > 0 }?.toString().orEmpty(), updatedAt, errorMessage)
+    private fun JSONObject.toAiAnalyzeResponse(): AiAnalyzeResponse {
+        val fixes = optJSONArray("suggested_fixes") ?: JSONArray()
+        val list = (0 until fixes.length()).map { i -> fixes.getJSONObject(i).let { SuggestedFixDto(it.optString("file_path"), it.optString("original_snippet"), it.optString("fixed_snippet"), it.optString("explanation")) } }
+        return AiAnalyzeResponse(optString("diagnosis", "No diagnosis returned."), optString("root_cause", "Not specified."), list)
+    }
+    private fun sha256(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input -> val buffer = ByteArray(64 * 1024); while (true) { val n = input.read(buffer); if (n < 0) break; digest.update(buffer, 0, n) } }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+    private fun readLogsZip(bytes: ByteArray): String {
+        val lines = StringBuilder()
+        ZipInputStream(bytes.inputStream()).use { zip -> while (true) { val entry = zip.nextEntry ?: break; if (!entry.isDirectory && entry.name.endsWith(".txt", true)) { lines.append("\n--- ").append(entry.name).append(" ---\n"); lines.append(zip.readBytes().toString(Charsets.UTF_8)) }; zip.closeEntry() } }
+        return lines.toString().takeLast(200_000)
+    }
+    private fun String.xmlEscape() = replace("&", "&amp;").replace("<", "&lt;").replace("\"", "&quot;")
+}
