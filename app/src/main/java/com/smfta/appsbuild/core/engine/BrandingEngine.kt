@@ -23,7 +23,7 @@ data class BrandingConfig(
 class BrandingEngine(private val context: Context) {
 
     companion object {
-        private val PACKAGE_REGEX = Regex("^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$")
+        private val PACKAGE_REGEX = Regex("^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$")
     }
 
     fun validateConfig(cfg: BrandingConfig): String? {

@@ -524,7 +524,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun generateWebViewProject(appName: String, packageName: String, rawUrl: String): Pair<ProjectEntity, File> {
         val uri = Uri.parse(rawUrl.trim())
         require(uri.scheme == "https" && !uri.host.isNullOrBlank() && uri.userInfo == null) { "Enter a valid HTTPS website URL. HTTP websites are blocked." }
-        require(packageName.matches(Regex("[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+"))) { "Invalid Android package name." }
+        require(packageName.matches(Regex("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+"))) { "Invalid Android package name." }
         require(appName.isNotBlank()) { "App name is required." }
         val id = "web_${UUID.randomUUID().toString().take(10)}"
         val root = File(app.filesDir, "generated-projects/$id/android").apply { mkdirs() }

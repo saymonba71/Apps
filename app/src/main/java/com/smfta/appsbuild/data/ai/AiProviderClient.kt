@@ -1,5 +1,6 @@
 package com.smfta.appsbuild.data.ai
 
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -30,8 +31,9 @@ class AiProviderClient {
         when {
             provider.contains("gemini") -> {
                 val base = config.endpoint.ifBlank { "https://generativelanguage.googleapis.com/v1beta" }.trimEnd('/')
-                val endpoint = okhttp3.HttpUrl.get("$base/models/${config.model}:generateContent").newBuilder().addQueryParameter("key", config.apiKey).build()
-                url = endpoint.toString()
+                val endpoint = "$base/models/${config.model}:generateContent".toHttpUrlOrNull()
+                    ?: error("Invalid AI endpoint URL: $base")
+                url = endpoint.newBuilder().addQueryParameter("key", config.apiKey).build().toString()
                 body = JSONObject().put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", system))))
                     .put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", prompt)))))
                     .put("generationConfig", JSONObject().put("temperature", 0.2).put("maxOutputTokens", 8192))
@@ -80,7 +82,16 @@ class AiProviderClient {
     fun analyze(config: Config, logs: String, sourcePath: String, source: String): JSONObject {
         val safeLogs = redactSecrets(logs).take(30000)
         val safeSource = redactSecrets(source).take(30000)
-        val prompt = """Analyze this real Android/Gradle build failure. Do not claim tests were run.\n\nBUILD LOGS:\n$safeLogs\n\nSOURCE PATH: $sourcePath\nSOURCE CONTENT:\n$safeSource\n\nReturn ONLY valid JSON with keys diagnosis, root_cause, suggested_fixes. Each suggested_fixes item must contain file_path, original_snippet, fixed_snippet, explanation. Only propose exact changes supported by supplied source; if source is insufficient, return an empty suggested_fixes array and state what is missing."""
+        val prompt = """Analyze this real Android/Gradle build failure. Do not claim tests were run.
+
+BUILD LOGS:
+$safeLogs
+
+SOURCE PATH: $sourcePath
+SOURCE CONTENT:
+$safeSource
+
+Return ONLY valid JSON with keys diagnosis, root_cause, suggested_fixes. Each suggested_fixes item must contain file_path, original_snippet, fixed_snippet, explanation. Only propose exact changes supported by supplied source; if source is insufficient, return an empty suggested_fixes array and state what is missing."""
         val raw = complete(config, prompt, "You are a cautious senior Android engineer. Never fabricate file contents or line numbers. Output strict JSON only.")
         val clean = raw.trim().removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
         return JSONObject(clean)
@@ -88,10 +99,20 @@ class AiProviderClient {
 
     private fun redactSecrets(input: String): String {
         var text = input
-        val assignment = Regex("(?i)(api[_-]?key|client[_-]?secret|password|access[_-]?token|refresh[_-]?token|private[_-]?key|secret)\s*[:=]\s*[\"']?[^\s,;\"]+")
-        text = assignment.replace(text) { match -> "${match.groupValues[1]}=[REDACTED]" }
-        text = Regex("(?i)\b(gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})\b").replace(text, "[REDACTED_GITHUB_TOKEN]")
-        text = Regex("AKIA[0-9A-Z]{16}").replace(text, "[REDACTED_AWS_ACCESS_KEY]")
+        // api_key=..., password: "...", access_token = xyz  ->  key=[REDACTED]
+        text = SECRET_ASSIGNMENT.replace(text) { match -> "${match.groupValues[1]}=[REDACTED]" }
+        text = GITHUB_TOKEN.replace(text, "[REDACTED_GITHUB_TOKEN]")
+        text = AWS_KEY.replace(text, "[REDACTED_AWS_ACCESS_KEY]")
+        text = BEARER_TOKEN.replace(text, "Bearer [REDACTED]")
         return text
+    }
+
+    private companion object {
+        val SECRET_ASSIGNMENT = Regex(
+            "(?i)(api[_-]?key|client[_-]?secret|password|access[_-]?token|refresh[_-]?token|private[_-]?key|secret)\\s*[:=]\\s*[\"']?[^\\s,;\"']+"
+        )
+        val GITHUB_TOKEN = Regex("(?i)\\b(gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})\\b")
+        val AWS_KEY = Regex("AKIA[0-9A-Z]{16}")
+        val BEARER_TOKEN = Regex("(?i)Bearer\\s+[A-Za-z0-9._\\-]{20,}")
     }
 }
