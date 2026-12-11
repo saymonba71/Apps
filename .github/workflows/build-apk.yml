@@ -95,6 +95,17 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
+      - name: Inspect APK metadata
+        if: ${{ always() }}
+        shell: bash
+        run: |
+          set -uo pipefail
+          APK=$(find . -type f -name "*.apk" -not -path "./.git/*" | head -1)
+          if [ -z "$APK" ]; then echo "::warning title=No APK::nothing to inspect"; exit 0; fi
+          echo "::notice title=APK path::$(realpath "$APK") ($(stat -c%s "$APK") bytes, sha256=$(sha256sum "$APK" | cut -d' ' -f1))"
+          "$ANDROID_HOME/build-tools/35.0.0/aapt2" dump badging "$APK" 2>/dev/null | head -5 | while read -r l; do echo "::notice title=aapt2::$l"; done
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$APK" 2>&1 | head -6 | while read -r l; do echo "::notice title=apksigner::$l"; done
+
       - name: Report produced artifacts
         if: ${{ always() }}
         shell: bash
