@@ -44,12 +44,18 @@ jobs:
       - name: Run unit tests
         id: unit
         continue-on-error: true
-        run: gradle --no-daemon --stacktrace --console=plain testDebugUnitTest 2>&1 | tee build-output.log
+        shell: bash
+        run: |
+          set -o pipefail
+          gradle --no-daemon --stacktrace --console=plain testDebugUnitTest 2>&1 | tee build-output.log
 
       - name: Assemble debug APK
         id: assemble
         continue-on-error: true
-        run: gradle --no-daemon --stacktrace --console=plain assembleDebug 2>&1 | tee -a build-output.log
+        shell: bash
+        run: |
+          set -o pipefail
+          gradle --no-daemon --stacktrace --console=plain assembleDebug 2>&1 | tee -a build-output.log
 
       - name: Publish Kotlin/Gradle errors as annotations
         if: ${{ steps.unit.outcome != 'success' || steps.assemble.outcome != 'success' }}
@@ -89,10 +95,30 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
+      - name: Report produced artifacts
+        if: ${{ always() }}
+        shell: bash
+        run: |
+          set -uo pipefail
+          echo "APK search:"
+          find . -type f -name "*.apk" -not -path "./.git/*" | head -20 | while IFS= read -r f; do
+            echo "  $f ($(stat -c%s "$f") bytes)"
+            echo "::notice title=APK built::$(realpath "$f")"
+          done
+          if [ -d app/build/outputs ]; then
+            find app/build/outputs -type f | head -30
+            echo "::notice title=Output tree::$(find app/build/outputs -type f | tr '\n' ' ')"
+          else
+            echo "::error title=No outputs::app/build/outputs does not exist"
+          fi
+          echo "### APK check" >> "$GITHUB_STEP_SUMMARY"
+          find . -type f -name "*.apk" -not -path "./.git/*" >> "$GITHUB_STEP_SUMMARY" || true
+
       - name: Upload APK
+        if: ${{ always() }}
         uses: actions/upload-artifact@v4
         with:
           name: SMFTA-Apps-Build-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
+          path: "**/*.apk"
           if-no-files-found: error
           retention-days: 30
