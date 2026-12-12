@@ -56,7 +56,9 @@ class MainActivity : ComponentActivity() {
                     Screen.ImportProject.route,
                     Screen.BuildApk.route,
                     Screen.AiFixer.route,
-                    Screen.ProjectLibrary.route
+                    Screen.ProjectLibrary.route,
+                    Screen.Settings.route,
+                    Screen.UserProfile.route
                 )
 
                 Scaffold(

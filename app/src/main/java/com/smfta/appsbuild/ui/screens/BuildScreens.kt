@@ -1,17 +1,34 @@
 package com.smfta.appsbuild.ui.screens
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.smfta.appsbuild.core.engine.BrandingConfig
@@ -28,82 +45,84 @@ fun BuildConfigurationScreen(vm: MainViewModel, onBack: () -> Unit, onNavigate: 
     var selectedType by remember(ui.buildType) { mutableStateOf(ui.buildType) }
     var validationError by remember { mutableStateOf<String?>(null) }
 
-    Column(modifier = Modifier.fillMaxSize().background(GraphiteBlack)) {
-        SmftaTopBar("Build Studio", ui.selectedRepo?.full_name ?: ui.selectedProject?.name, onBack = onBack)
-        LazyColumn(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            item {
-                NeonGlowCard(glowColor = NeonOrange, modifier = Modifier.fillMaxWidth()) {
-                    OutlinedTextField(value = appName, onValueChange = { appName = it }, label = { Text("Application Name") }, modifier = Modifier.fillMaxWidth())
-                    Spacer(Modifier.height(10.dp))
-                    OutlinedTextField(value = pkgName, onValueChange = { pkgName = it }, label = { Text("Package / Application ID") }, modifier = Modifier.fillMaxWidth())
-                    Spacer(Modifier.height(10.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        OutlinedTextField(value = verName, onValueChange = { verName = it }, label = { Text("Version Name") }, modifier = Modifier.weight(1f))
-                        OutlinedTextField(value = verCode, onValueChange = { verCode = it }, label = { Text("Version Code") }, modifier = Modifier.weight(1f))
-                    }
-                    Spacer(Modifier.height(12.dp))
-                    Text("Output Target", style = MaterialTheme.typography.titleMedium)
-                    Spacer(Modifier.height(8.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf("debug_apk" to "Debug APK", "release_apk" to "Release APK", "release_aab" to "Play Store .AAB").forEach { (key, label) ->
-                            FilterChip(
-                                selected = selectedType == key,
-                                onClick = { selectedType = key },
-                                label = { Text(label, fontSize = 11.sp) }
-                            )
+    NeonWaveBackdrop {
+        Column(modifier = Modifier.fillMaxSize()) {
+            SmftaTopBar("Build Configuration", ui.selectedRepo?.full_name ?: ui.selectedProject?.name, onBack = onBack)
+            LazyColumn(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                item {
+                    NeonSpectrumCard(modifier = Modifier.fillMaxWidth()) {
+                        OutlinedTextField(value = appName, onValueChange = { appName = it }, label = { Text("Application Name") }, modifier = Modifier.fillMaxWidth())
+                        Spacer(Modifier.height(10.dp))
+                        OutlinedTextField(value = pkgName, onValueChange = { pkgName = it }, label = { Text("Package / Application ID") }, modifier = Modifier.fillMaxWidth())
+                        Spacer(Modifier.height(10.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            OutlinedTextField(value = verName, onValueChange = { verName = it }, label = { Text("Version Name") }, modifier = Modifier.weight(1f))
+                            OutlinedTextField(value = verCode, onValueChange = { verCode = it }, label = { Text("Version Code") }, modifier = Modifier.weight(1f))
                         }
-                    }
-                    if (!validationError.isNullOrBlank()) {
+                        Spacer(Modifier.height(12.dp))
+                        Text("Output Target", style = MaterialTheme.typography.titleMedium)
                         Spacer(Modifier.height(8.dp))
-                        Text(validationError!!, color = CrimsonError, fontSize = 12.sp)
-                    }
-                    Spacer(Modifier.height(14.dp))
-                    GradientButton(
-                        text = "Validate & Continue to Build",
-                        icon = Icons.Default.RocketLaunch,
-                        onClick = {
-                            val err = vm.brandingEngine.validateConfig(
-                                BrandingConfig(
-                                    appName = appName,
-                                    packageName = pkgName,
-                                    versionName = verName,
-                                    versionCode = verCode.toIntOrNull() ?: 0
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf("debug_apk" to "Debug APK", "release_apk" to "Release APK", "release_aab" to "Play Store .AAB").forEach { (key, label) ->
+                                FilterChip(
+                                    selected = selectedType == key,
+                                    onClick = { selectedType = key },
+                                    label = { Text(label, fontSize = 11.sp) }
                                 )
-                            )
-                            if (err != null) {
-                                validationError = err
-                            } else {
-                                validationError = null
-                                vm.updateBuildConfig(appName, pkgName, verName, verCode, selectedType)
-                                onNavigate("build_apk")
                             }
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = { onNavigate("branding_studio") }, modifier = Modifier.weight(1f)) {
-                            Text("Branding Studio", color = CyanBlue, fontSize = 12.sp)
                         }
-                        OutlinedButton(onClick = {
-                            val err = vm.brandingEngine.validateConfig(
-                                BrandingConfig(
-                                    appName = appName,
-                                    packageName = pkgName,
-                                    versionName = verName,
-                                    versionCode = verCode.toIntOrNull() ?: 0
+                        if (!validationError.isNullOrBlank()) {
+                            Spacer(Modifier.height(8.dp))
+                            Text(validationError!!, color = CrimsonError, fontSize = 12.sp)
+                        }
+                        Spacer(Modifier.height(14.dp))
+                        GradientButton(
+                            text = "Save & Open Build Studio",
+                            icon = Icons.Default.RocketLaunch,
+                            onClick = {
+                                val err = vm.brandingEngine.validateConfig(
+                                    BrandingConfig(
+                                        appName = appName,
+                                        packageName = pkgName,
+                                        versionName = verName,
+                                        versionCode = verCode.toIntOrNull() ?: 0
+                                    )
                                 )
-                            )
-                            if (err != null) {
-                                validationError = err
-                            } else {
-                                validationError = null
-                                vm.updateBuildConfig(appName, pkgName, verName, verCode, selectedType)
-                                vm.enqueueCurrentBuild()
-                                onNavigate("build_queue")
+                                if (err != null) {
+                                    validationError = err
+                                } else {
+                                    validationError = null
+                                    vm.updateBuildConfig(appName, pkgName, verName, verCode, selectedType)
+                                    onNavigate("build_apk")
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(onClick = { onNavigate("branding_studio") }, modifier = Modifier.weight(1f)) {
+                                Text("Branding Studio", color = CyanBlue, fontSize = 12.sp)
                             }
-                        }, modifier = Modifier.weight(1f)) {
-                            Text("Add to Queue", color = ElectricPurple, fontSize = 12.sp)
+                            OutlinedButton(onClick = {
+                                val err = vm.brandingEngine.validateConfig(
+                                    BrandingConfig(
+                                        appName = appName,
+                                        packageName = pkgName,
+                                        versionName = verName,
+                                        versionCode = verCode.toIntOrNull() ?: 0
+                                    )
+                                )
+                                if (err != null) {
+                                    validationError = err
+                                } else {
+                                    validationError = null
+                                    vm.updateBuildConfig(appName, pkgName, verName, verCode, selectedType)
+                                    vm.enqueueCurrentBuild()
+                                    onNavigate("build_queue")
+                                }
+                            }, modifier = Modifier.weight(1f)) {
+                                Text("Add to Queue", color = ElectricPurple, fontSize = 12.sp)
+                            }
                         }
                     }
                 }
@@ -115,256 +134,916 @@ fun BuildConfigurationScreen(vm: MainViewModel, onBack: () -> Unit, onNavigate: 
 @Composable
 fun BuildApkScreen(vm: MainViewModel, onBack: () -> Unit, onNavigate: (String) -> Unit) {
     val ui by vm.ui.collectAsState()
+    val settings by vm.settings.collectAsState()
+    val notifications by vm.notifications.collectAsState()
+    var tokenInput by remember { mutableStateOf("") }
+    var showRepoDialog by remember { mutableStateOf(false) }
+    var repoSearch by remember { mutableStateOf("") }
     var showAdvanced by remember { mutableStateOf(false) }
-    LaunchedEffect(ui.selectedRepo?.full_name, ui.selectedProject?.githubRepo) { vm.checkBuildWorkflow() }
+    val isConnected = ui.githubConnected || settings.githubUsername.isNotBlank()
 
-    Column(modifier = Modifier.fillMaxSize().background(GraphiteBlack)) {
-        SmftaTopBar("Build Studio", "Debug • Release • Play Store AAB", onBack = onBack)
-        LazyColumn(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            item {
-                NeonGlowCard(glowColor = NeonOrange, modifier = Modifier.fillMaxWidth()) {
-                    Text("Project: ${ui.buildAppName}", style = MaterialTheme.typography.titleMedium)
-                    Text("Package: ${ui.buildPackageName} • v${ui.buildVersionName} (${ui.buildVersionCode})", style = MaterialTheme.typography.bodyMedium)
-                    Text("Repo: ${ui.selectedRepo?.full_name ?: ui.selectedProject?.githubRepo ?: "Not selected"}", style = MaterialTheme.typography.bodyMedium)
-                    Text("Branch: ${ui.selectedBranch} • Target: ${ui.buildType}", style = MaterialTheme.typography.bodyMedium)
-                    Spacer(Modifier.height(10.dp))
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Column {
-                            Text("AI Auto-Heal", style = MaterialTheme.typography.titleMedium)
-                            Text("Auto-diagnose failed builds", fontSize = 11.sp, color = TextSecondary)
-                        }
-                        Switch(checked = ui.aiAutoHealEnabled, onCheckedChange = { vm.toggleAiAutoHeal(it) })
-                    }
-                    Spacer(Modifier.height(12.dp))
-                    GradientButton(
-                        text = if (ui.isBusy) "Dispatching Workflow..." else "Trigger Real Gradle Build",
-                        icon = Icons.Default.PlayArrow,
-                        enabled = !ui.isBusy,
-                        onClick = {
-                            vm.setupWorkflowAndTriggerBuild {
-                                vm.startBuildPolling()
-                                onNavigate("live_build_logs")
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-            }
-            val selectedLocalProject = ui.selectedProject
-            if (selectedLocalProject != null && selectedLocalProject.sourceType != "github" && selectedLocalProject.isGradleProject) {
+    LaunchedEffect(ui.selectedRepo?.full_name, ui.selectedProject?.githubRepo) {
+        vm.checkBuildWorkflow()
+    }
+
+    val quickChips = listOf(
+        Triple("Overview", Icons.Default.Dashboard, "overview"),
+        Triple("Import ZIP", Icons.Default.FolderZip, "import_zip"),
+        Triple("APK Tools", Icons.Default.Build, "apk_tools"),
+        Triple("Cloud Build", Icons.Default.Cloud, "build_apk"),
+        Triple("AI Fixer", Icons.Default.AutoFixHigh, "ai_fixer")
+    )
+
+    NeonWaveBackdrop {
+        Column(modifier = Modifier.fillMaxSize()) {
+            SmftaBrandHeader(
+                userInitial = settings.userDisplayName.ifBlank { settings.githubUsername.ifBlank { "S" } },
+                notificationCount = notifications.count { !it.isRead },
+                onNotificationsClick = { onNavigate("notifications") },
+                onProfileClick = { onNavigate("user_profile") }
+            )
+
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                // Horizontal quick pills matching Image 1
                 item {
-                    GlassCard(accentColor = ElectricPurple, modifier = Modifier.fillMaxWidth()) {
-                        Text("Local Gradle Source Ready", style = MaterialTheme.typography.titleMedium)
-                        Text(
-                            "Push '${selectedLocalProject.name}' into your selected GitHub repository's android/ folder before triggering a cloud build.",
-                            style = MaterialTheme.typography.bodyMedium
-                        )
-                        Spacer(Modifier.height(8.dp))
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(quickChips) { (label, icon, route) ->
+                            val selected = route == "build_apk"
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(if (selected) Color.White else CardDark.copy(alpha = 0.85f))
+                                    .border(1.dp, if (selected) Color.White else BorderSubtle, RoundedCornerShape(50))
+                                    .clickable { if (!selected) onNavigate(route) }
+                                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(icon, contentDescription = null, tint = if (selected) GraphiteBlack else TextPrimary, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(5.dp))
+                                Text(label, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = if (selected) GraphiteBlack else TextPrimary)
+                            }
+                        }
+                    }
+                }
+
+                // 1. GitHub Connection Card (Single-page, never auto-jumps to repos!)
+                item {
+                    NeonSpectrumCard(
+                        startColor = if (isConnected) EmeraldGreen else NeonOrangeGlow,
+                        endColor = ElectricPurple,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .clip(CircleShape)
+                                        .background(CardDark)
+                                        .border(1.dp, BorderSubtle, CircleShape),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(Icons.Default.Key, contentDescription = null, tint = if (isConnected) EmeraldGreen else NeonOrangeGlow, modifier = Modifier.size(18.dp))
+                                }
+                                Spacer(Modifier.width(10.dp))
+                                Column {
+                                    Text("GitHub Connection", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                    Text(
+                                        if (isConnected) "Saved permanently on this device" else "Paste PAT to connect directly",
+                                        fontSize = 11.sp,
+                                        color = TextSecondary
+                                    )
+                                }
+                            }
+                            StatusBadge(
+                                label = if (isConnected) "● CONNECTED" else "OFFLINE",
+                                color = if (isConnected) EmeraldGreen else AmberWarning
+                            )
+                        }
+                        Spacer(Modifier.height(12.dp))
+                        if (isConnected) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(Color(0xFF151926))
+                                    .border(1.dp, BorderSubtle, RoundedCornerShape(14.dp))
+                                    .padding(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(40.dp)
+                                            .clip(CircleShape)
+                                            .background(Color.White),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            settings.userDisplayName.ifBlank { settings.githubUsername.ifBlank { "GH" } }.take(2).uppercase(),
+                                            color = GraphiteBlack,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            fontSize = 12.sp
+                                        )
+                                    }
+                                    Spacer(Modifier.width(10.dp))
+                                    Column {
+                                        Text(
+                                            settings.userDisplayName.ifBlank { settings.githubUsername.ifBlank { "GitHub User" } },
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 13.sp,
+                                            color = TextPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            if (settings.githubUsername.isNotBlank()) "@${settings.githubUsername}" else "Connected",
+                                            fontSize = 11.sp,
+                                            color = TextSecondary
+                                        )
+                                    }
+                                }
+                                OutlinedButton(
+                                    onClick = { vm.logout() },
+                                    shape = RoundedCornerShape(10.dp),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                    border = BorderStroke(1.dp, CrimsonError.copy(alpha = 0.65f))
+                                ) {
+                                    Icon(Icons.Default.LinkOff, contentDescription = null, tint = CrimsonError, modifier = Modifier.size(14.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Disconnect", color = CrimsonError, fontSize = 11.sp)
+                                }
+                            }
+                            Spacer(Modifier.height(10.dp))
+                            // Inline Repository Selector (opens modal dialog, never navigates away)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(Color(0xFF101420))
+                                    .border(1.dp, CyanBlue.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                                    .clickable {
+                                        if (ui.repos.isEmpty()) vm.loadRepositories()
+                                        showRepoDialog = true
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Target Repository", fontSize = 10.sp, color = TextSecondary)
+                                    Text(
+                                        ui.selectedRepo?.let { "${it.full_name} (${ui.selectedBranch})" }
+                                            ?: ui.selectedProject?.githubRepo?.takeIf { it.isNotBlank() }?.let { "$it (${ui.selectedBranch})" }
+                                            ?: "Tap to select repository (${ui.repos.size})",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (ui.selectedRepo != null) CyanBlue else NeonOrangeGlow,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Icon(Icons.Default.UnfoldMore, contentDescription = "Select repo", tint = CyanBlue)
+                            }
+                        } else {
+                            OutlinedTextField(
+                                value = tokenInput,
+                                onValueChange = { tokenInput = it },
+                                label = { Text("GitHub Token (PAT)") },
+                                placeholder = { Text("ghp_... or github_pat_...") },
+                                visualTransformation = PasswordVisualTransformation(),
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Spacer(Modifier.height(10.dp))
+                            GradientButton(
+                                text = if (ui.isBusy) "Connecting..." else "Connect GitHub",
+                                icon = Icons.Default.Link,
+                                enabled = !ui.isBusy && tokenInput.isNotBlank(),
+                                onClick = {
+                                    vm.connectGitHub(tokenInput) { tokenInput = "" }
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
+                }
+
+                // 2. Build Studio Card (EXACT layout from Image 1)
+                item {
+                    NeonSpectrumCard(
+                        startColor = NeonOrangeGlow,
+                        endColor = NeonMagenta,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .clip(CircleShape)
+                                        .background(CardDark)
+                                        .border(1.dp, BorderSubtle, CircleShape),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(Icons.Default.Cloud, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
+                                }
+                                Spacer(Modifier.width(10.dp))
+                                Column {
+                                    Text("Build Studio", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                    Text(
+                                        ui.selectedProject?.name ?: "Import a ZIP or HTML project first",
+                                        fontSize = 11.sp,
+                                        color = TextSecondary
+                                    )
+                                }
+                            }
+                            StatusBadge(if (ui.aiAutoHealEnabled) "Auto-Heal" else "Manual", if (ui.aiAutoHealEnabled) EmeraldGreen else TextSecondary)
+                        }
+
+                        Spacer(Modifier.height(14.dp))
+                        // Segmented Selector: Debug APK | Release APK | Play Store .AAB
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Color(0xFF0A0C14))
+                                .border(1.dp, BorderSubtle, RoundedCornerShape(12.dp))
+                                .padding(3.dp)
+                        ) {
+                            listOf("debug_apk" to "Debug APK", "release_apk" to "Release APK", "release_aab" to "Play Store .AAB").forEach { (key, label) ->
+                                val selected = ui.buildType == key
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(if (selected) Color.White else Color.Transparent)
+                                        .clickable {
+                                            vm.updateBuildConfig(
+                                                ui.buildAppName,
+                                                ui.buildPackageName,
+                                                ui.buildVersionName,
+                                                ui.buildVersionCode,
+                                                key
+                                            )
+                                        }
+                                        .padding(vertical = 9.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        label,
+                                        fontSize = 11.sp,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (selected) GraphiteBlack else TextSecondary,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+
+                        Spacer(Modifier.height(14.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("AI Auto-Heal", style = MaterialTheme.typography.titleMedium, fontSize = 14.sp)
+                                Text("Auto-fix build errors with configured AI", fontSize = 11.sp, color = TextSecondary)
+                            }
+                            Switch(
+                                checked = ui.aiAutoHealEnabled,
+                                onCheckedChange = { vm.toggleAiAutoHeal(it) },
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = Color.White,
+                                    checkedTrackColor = NeonOrange
+                                )
+                            )
+                        }
+
+                        Spacer(Modifier.height(14.dp))
                         GradientButton(
-                            text = if (ui.isBusy) "Pushing Source..." else "Push Local Project to GitHub",
-                            icon = Icons.Default.CloudUpload,
+                            text = if (ui.isBusy) "DISPATCHING..." else "GENERATE APK",
+                            icon = Icons.Default.RocketLaunch,
                             enabled = !ui.isBusy,
-                            accentStart = ElectricPurple,
-                            accentEnd = CyanBlue,
-                            onClick = { vm.pushSelectedProjectToGitHub() },
+                            accentStart = NeonOrangeGlow,
+                            accentEnd = ElectricPurple,
+                            onClick = {
+                                vm.setupWorkflowAndTriggerBuild {
+                                    vm.startBuildPolling()
+                                    // Stay on Build Studio with live status card visible inline!
+                                }
+                            },
                             modifier = Modifier.fillMaxWidth()
                         )
                     }
                 }
-            }
-            if (ui.statusMessage.isNotBlank()) {
+
+                // Inline Active Build Status Card (no forced page jump!)
+                ui.activeBuild?.let { bld ->
+                    item {
+                        val statusColor = when (bld.status.uppercase()) {
+                            "SUCCESS" -> EmeraldGreen
+                            "FAILURE" -> CrimsonError
+                            "CANCELLED" -> AmberWarning
+                            else -> CyanBlue
+                        }
+                        NeonSpectrumCard(
+                            startColor = statusColor,
+                            endColor = ElectricPurple,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Active Build #${bld.github_run_id}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                    Text("${bld.github_repo} • ${bld.github_branch}", fontSize = 11.sp, color = TextSecondary)
+                                }
+                                StatusBadge(bld.status, statusColor)
+                            }
+                            Spacer(Modifier.height(10.dp))
+                            if (bld.status !in setOf("SUCCESS", "FAILURE", "CANCELLED")) {
+                                LinearProgressIndicator(modifier = Modifier.fillMaxWidth().clip(CircleShape), color = NeonOrangeGlow)
+                                Spacer(Modifier.height(10.dp))
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(onClick = { onNavigate("live_build_logs") }, modifier = Modifier.weight(1f)) {
+                                    Text("Live Logs", color = CyanBlue, fontSize = 12.sp)
+                                }
+                                GradientButton(
+                                    text = if (bld.status == "SUCCESS") "Results / APK" else "Refresh",
+                                    accentStart = if (bld.status == "SUCCESS") EmeraldGreen else NeonOrange,
+                                    accentEnd = CyanBlue,
+                                    onClick = {
+                                        if (bld.status == "SUCCESS") onNavigate("build_results")
+                                        else vm.refreshActiveBuild()
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Local Gradle Source Push Card when a local ZIP/Web project is selected
+                val selectedLocalProject = ui.selectedProject
+                if (selectedLocalProject != null && selectedLocalProject.sourceType != "github" && selectedLocalProject.isGradleProject) {
+                    item {
+                        NeonGlowCard(glowColor = ElectricPurple, modifier = Modifier.fillMaxWidth()) {
+                            Text("Local Gradle Source Ready", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                "Push '${selectedLocalProject.name}' to your selected repo's android/ folder before building.",
+                                fontSize = 12.sp,
+                                color = TextSecondary
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            GradientButton(
+                                text = if (ui.isBusy) "Pushing..." else "Push Local Project to GitHub",
+                                icon = Icons.Default.CloudUpload,
+                                enabled = !ui.isBusy,
+                                accentStart = ElectricPurple,
+                                accentEnd = CyanBlue,
+                                onClick = { vm.pushSelectedProjectToGitHub() },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
+                }
+
+                if (ui.statusMessage.isNotBlank()) {
+                    item {
+                        GlassCard(accentColor = EmeraldGreen, modifier = Modifier.fillMaxWidth()) {
+                            Text(ui.statusMessage, color = EmeraldGreen, fontSize = 12.sp)
+                        }
+                    }
+                }
+                if (ui.errorMessage.isNotBlank()) {
+                    item {
+                        GlassCard(accentColor = CrimsonError, modifier = Modifier.fillMaxWidth()) {
+                            Text(ui.errorMessage, color = CrimsonError, fontSize = 12.sp)
+                        }
+                    }
+                }
+
+                // Workflow check / repair card
                 item {
-                    GlassCard(accentColor = EmeraldGreen, modifier = Modifier.fillMaxWidth()) {
-                        Text(ui.statusMessage, color = EmeraldGreen)
-                    }
-                }
-            }
-            if (ui.errorMessage.isNotBlank()) {
-                item {
-                    GlassCard(accentColor = CrimsonError, modifier = Modifier.fillMaxWidth()) {
-                        Text(ui.errorMessage, color = CrimsonError)
-                    }
-                }
-            }
-            item {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = { onNavigate("live_build_logs") }, modifier = Modifier.weight(1f)) {
-                        Text("Live Logs", color = CyanBlue)
-                    }
-                    OutlinedButton(onClick = { onNavigate("build_results") }, modifier = Modifier.weight(1f)) {
-                        Text("Results", color = EmeraldGreen)
-                    }
-                }
-            }
-            item {
-                GlassCard(accentColor = CyanBlue, modifier = Modifier.fillMaxWidth()) {
-                    Text("Build Workflow", style = MaterialTheme.typography.titleMedium)
-                    Text(
-                        "The app builds through GitHub Actions and needs .github/workflows/smfta-android-build.yml at the repository root. " +
-                            "If a build fails with \"workflow not found\" or a red X on the Setup Android SDK step, install the fixed workflow here.",
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    val workflowState = ui.workflowInstalled
-                    Text(
-                        when (workflowState) {
-                            true -> "Status: workflow found in this repository."
-                            false -> "Status: workflow missing. Install it before building."
-                            else -> "Status: not checked yet."
-                        },
-                        fontSize = 12.sp,
-                        color = if (workflowState == false) CrimsonError else TextSecondary
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(
-                            onClick = { vm.checkBuildWorkflow() },
-                            enabled = !ui.isBusy,
-                            modifier = Modifier.weight(1f)
-                        ) { Text("Check", color = CyanBlue) }
-                        GradientButton(
-                            text = if (ui.isBusy) "Installing…" else "Install / Repair Workflow",
-                            enabled = !ui.isBusy,
-                            accentStart = CyanBlue,
-                            accentEnd = ElectricPurple,
-                            onClick = { vm.installBuildWorkflow() },
-                            modifier = Modifier.weight(1.6f)
+                    NeonGlowCard(glowColor = CyanBlue, modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Build Workflow", style = MaterialTheme.typography.titleMedium)
+                            val workflowState = ui.workflowInstalled
+                            StatusBadge(
+                                when (workflowState) {
+                                    true -> "Installed"
+                                    false -> "Missing"
+                                    else -> "Unchecked"
+                                },
+                                when (workflowState) {
+                                    true -> EmeraldGreen
+                                    false -> CrimsonError
+                                    else -> TextSecondary
+                                }
+                            )
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            "Requires .github/workflows/smfta-android-build.yml at repo root.",
+                            fontSize = 12.sp,
+                            color = TextSecondary
                         )
+                        Spacer(Modifier.height(10.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(onClick = { vm.checkBuildWorkflow() }, enabled = !ui.isBusy, modifier = Modifier.weight(1f)) {
+                                Text("Check", color = CyanBlue)
+                            }
+                            GradientButton(
+                                text = if (ui.isBusy) "Installing…" else "Install / Repair",
+                                enabled = !ui.isBusy,
+                                accentStart = CyanBlue,
+                                accentEnd = ElectricPurple,
+                                onClick = { vm.installBuildWorkflow() },
+                                modifier = Modifier.weight(1.5f)
+                            )
+                        }
                     }
                 }
-            }
-            // Secondary expandable Build Studio sections when scrolling down
-            item {
-                NeonGlowCard(glowColor = ElectricPurple, onClick = { showAdvanced = !showAdvanced }, modifier = Modifier.fillMaxWidth()) {
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text("Advanced Build Sections", style = MaterialTheme.typography.titleMedium)
-                        Text(if (showAdvanced) "Hide ▲" else "Expand ▼", fontSize = 12.sp, color = ElectricPurple)
+
+                item {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = { onNavigate("live_build_logs") }, modifier = Modifier.weight(1f)) {
+                            Text("Live Logs", color = CyanBlue)
+                        }
+                        OutlinedButton(onClick = { onNavigate("build_results") }, modifier = Modifier.weight(1f)) {
+                            Text("Results", color = EmeraldGreen)
+                        }
+                        OutlinedButton(onClick = { onNavigate("build_config") }, modifier = Modifier.weight(1f)) {
+                            Text("Config", color = NeonOrangeGlow)
+                        }
                     }
-                    if (showAdvanced) {
-                        Spacer(Modifier.height(10.dp))
-                        TextButton(onClick = { onNavigate("build_config") }) { Text("• Advanced Build Configuration", color = TextPrimary) }
-                        TextButton(onClick = { onNavigate("build_queue") }) { Text("• Build Queue (${ui.buildQueue.size})", color = TextPrimary) }
-                        TextButton(onClick = { onNavigate("github_connect") }) { Text("• Build Automation (GitHub Actions)", color = TextPrimary) }
-                        TextButton(onClick = { onNavigate("cloud_build") }) { Text("• Build Environment & Quota", color = TextPrimary) }
-                        TextButton(onClick = { onNavigate("system_diagnostics") }) { Text("• Build Diagnostics", color = TextPrimary) }
-                        TextButton(onClick = { onNavigate("build_history") }) { Text("• Build Performance & History", color = TextPrimary) }
+                }
+
+                item {
+                    NeonGlowCard(glowColor = ElectricPurple, onClick = { showAdvanced = !showAdvanced }, modifier = Modifier.fillMaxWidth()) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Text("More Build Tools", style = MaterialTheme.typography.titleMedium)
+                            Text(if (showAdvanced) "Hide ▲" else "Expand ▼", fontSize = 12.sp, color = ElectricPurple)
+                        }
+                        if (showAdvanced) {
+                            Spacer(Modifier.height(8.dp))
+                            TextButton(onClick = { onNavigate("build_queue") }) { Text("• Build Queue (${ui.buildQueue.size})", color = TextPrimary) }
+                            TextButton(onClick = { onNavigate("branding_studio") }) { Text("• Branding Studio", color = TextPrimary) }
+                            TextButton(onClick = { onNavigate("system_diagnostics") }) { Text("• Build Diagnostics", color = TextPrimary) }
+                            TextButton(onClick = { onNavigate("build_history") }) { Text("• Build History", color = TextPrimary) }
+                        }
                     }
                 }
             }
         }
+    }
+
+    if (showRepoDialog) {
+        val filtered = ui.repos.filter {
+            repoSearch.isBlank() || it.full_name.contains(repoSearch.trim(), ignoreCase = true)
+        }
+        AlertDialog(
+            containerColor = SurfaceDark,
+            onDismissRequest = { showRepoDialog = false },
+            title = { Text("Select Repository", color = TextPrimary) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = repoSearch,
+                        onValueChange = { repoSearch = it },
+                        placeholder = { Text("Search owner/repo...") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (ui.isBusy) {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = NeonOrange)
+                    }
+                    LazyColumn(modifier = Modifier.heightIn(max = 300.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(filtered) { repo ->
+                            val selected = ui.selectedRepo?.full_name == repo.full_name
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (selected) EmeraldGreen.copy(alpha = 0.16f) else CardDark)
+                                    .border(1.dp, if (selected) EmeraldGreen else BorderSubtle, RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        vm.selectRepoAndLoadBranches(repo)
+                                        vm.importGitHubRepoAsProject(repo, repo.default_branch)
+                                        showRepoDialog = false
+                                    }
+                                    .padding(10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(repo.full_name, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary)
+                                    Text("${if (repo.isPrivate) "Private" else "Public"} • ${repo.default_branch}", fontSize = 11.sp, color = TextSecondary)
+                                }
+                                if (selected) Icon(Icons.Default.CheckCircle, contentDescription = null, tint = EmeraldGreen, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showRepoDialog = false }) { Text("Close", color = NeonOrangeGlow) }
+            }
+        )
     }
 }
 
 @Composable
 fun CloudBuildScreen(vm: MainViewModel, onBack: () -> Unit, onNavigate: (String) -> Unit) {
+    BuildApkScreen(vm = vm, onBack = onBack, onNavigate = onNavigate)
+}
+
+@Composable
+fun LiveBuildLogsScreen(vm: MainViewModel, onBack: () -> Unit, onNavigate: (String) -> Unit) {
     val ui by vm.ui.collectAsState()
-    Column(modifier = Modifier.fillMaxSize().background(GraphiteBlack)) {
-        SmftaTopBar("Cloud Build", "Zero-Cost GitHub Actions Infrastructure", onBack = onBack)
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            NeonGlowCard(glowColor = CyanBlue, modifier = Modifier.fillMaxWidth()) {
-                StatusBadge("Free Tier Only • No Paid APIs", EmeraldGreen)
-                Spacer(Modifier.height(10.dp))
-                Text("Builds run in your selected GitHub repository using GitHub Actions. Runner minutes, storage and retention depend on your GitHub plan and repository visibility.", style = MaterialTheme.typography.bodyMedium)
-                Spacer(Modifier.height(6.dp))
-                Text("Release APK/AAB builds require the four repository signing secrets. Debug APK does not require release signing.", style = MaterialTheme.typography.bodyMedium)
-            }
-            GradientButton(
-                text = "Configure & Run Build",
-                onClick = { onNavigate("build_config") },
-                modifier = Modifier.fillMaxWidth()
+    val settings by vm.settings.collectAsState()
+    val notifications by vm.notifications.collectAsState()
+    val bld = ui.activeBuild
+    val clipboard = LocalClipboardManager.current
+    val status = bld?.status?.uppercase() ?: "IDLE"
+    val statusColor = when (status) {
+        "SUCCESS" -> EmeraldGreen
+        "FAILURE" -> CrimsonError
+        "CANCELLED" -> AmberWarning
+        "IN_PROGRESS", "QUEUED" -> NeonOrangeGlow
+        else -> CyanBlue
+    }
+    val progressFloat = when (status) {
+        "SUCCESS" -> 1f
+        "FAILURE", "CANCELLED" -> 0.55f
+        "IN_PROGRESS" -> 0.67f
+        "QUEUED" -> 0.22f
+        else -> 0.08f
+    }
+
+    val elapsedText = remember(bld?.started_at, bld?.completed_at, status) {
+        val start = bld?.started_at ?: 0L
+        if (start <= 0L) "00:00" else {
+            val end = if (bld?.completed_at ?: 0L > start && status in setOf("SUCCESS", "FAILURE", "CANCELLED")) bld!!.completed_at else System.currentTimeMillis()
+            val sec = ((end - start) / 1000L).coerceAtLeast(0L)
+            "%02d:%02d".format(sec / 60L, sec % 60L)
+        }
+    }
+
+    val logLines = remember(ui.activeBuildLogs) {
+        ui.activeBuildLogs.lines().filter { it.isNotBlank() }.takeLast(120)
+    }
+
+    NeonWaveBackdrop {
+        Column(modifier = Modifier.fillMaxSize()) {
+            SmftaBrandHeader(
+                userInitial = settings.userDisplayName.ifBlank { settings.githubUsername.ifBlank { "S" } },
+                notificationCount = notifications.count { !it.isRead },
+                onNotificationsClick = { onNavigate("notifications") },
+                onProfileClick = { onNavigate("user_profile") }
             )
-            OutlinedButton(onClick = { onNavigate("live_build_logs") }, modifier = Modifier.fillMaxWidth()) {
-                Text("Open Active Build Logs", color = TextPrimary)
+
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                // Hero Live Build Progress Card (Image 3)
+                item {
+                    NeonSpectrumCard(
+                        startColor = NeonOrangeGlow,
+                        endColor = ElectricPurple,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(54.dp)
+                                        .clip(CircleShape)
+                                        .background(Brush.radialGradient(listOf(NeonOrange.copy(alpha = 0.35f), CardDark)))
+                                        .border(2.dp, Brush.linearGradient(listOf(NeonOrangeGlow, NeonMagenta, ElectricPurple)), CircleShape),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(Icons.Default.RocketLaunch, contentDescription = null, tint = NeonOrangeGlow, modifier = Modifier.size(28.dp))
+                                }
+                                Spacer(Modifier.width(12.dp))
+                                Column {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Box(modifier = Modifier.size(9.dp).clip(CircleShape).background(statusColor))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Live Build Logs", fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, color = TextPrimary)
+                                    }
+                                    Text(
+                                        bld?.let { "Building ${it.project_name} • ${it.github_branch}" } ?: "No active build selected",
+                                        fontSize = 12.sp,
+                                        color = TextSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            StatusBadge(
+                                label = when (status) {
+                                    "IN_PROGRESS" -> "⚡ Running"
+                                    "SUCCESS" -> "✓ Done"
+                                    "FAILURE" -> "✗ Failed"
+                                    else -> status
+                                },
+                                color = statusColor
+                            )
+                        }
+                        Spacer(Modifier.height(14.dp))
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("Build Progress", fontSize = 13.sp, color = TextPrimary, fontWeight = FontWeight.Medium)
+                            Text("${(progressFloat * 100).toInt()}%", fontSize = 16.sp, color = NeonGold, fontWeight = FontWeight.ExtraBold)
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(10.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFF1A1D2B))
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(progressFloat)
+                                    .fillMaxHeight()
+                                    .clip(CircleShape)
+                                    .background(Brush.horizontalGradient(listOf(NeonGold, NeonOrange, NeonMagenta, ElectricPurple)))
+                            )
+                        }
+                        Spacer(Modifier.height(14.dp))
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceAround) {
+                            MetricMini(Icons.Default.Schedule, "Elapsed", elapsedText, CyanBlue)
+                            MetricMini(Icons.Default.Layers, "Run ID", bld?.github_run_id?.takeIf { it > 0 }?.toString() ?: "—", ElectricPurple)
+                            MetricMini(Icons.Default.Bolt, "Target", bld?.build_type?.uppercase()?.replace("_", " ") ?: "APK", NeonGold)
+                        }
+                    }
+                }
+
+                // Terminal Log Card (Image 3)
+                item {
+                    NeonSpectrumCard(
+                        startColor = CyanBlue,
+                        endColor = ElectricPurple,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(30.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(CyanBlue.copy(alpha = 0.16f))
+                                        .border(1.dp, CyanBlue.copy(alpha = 0.5f), RoundedCornerShape(8.dp)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(Icons.Default.Terminal, contentDescription = null, tint = CyanBlue, modifier = Modifier.size(18.dp))
+                                }
+                                Spacer(Modifier.width(8.dp))
+                                Text("Terminal Log", style = MaterialTheme.typography.titleMedium, color = CyanBlue, fontWeight = FontWeight.Bold)
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                StatusBadge(if (status in setOf("IN_PROGRESS", "QUEUED")) "● Live" else status, if (status in setOf("IN_PROGRESS", "QUEUED")) EmeraldGreen else statusColor)
+                                IconButton(onClick = { vm.startBuildPolling() }, modifier = Modifier.size(32.dp)) {
+                                    Icon(Icons.Default.Refresh, contentDescription = "Refresh", tint = TextPrimary, modifier = Modifier.size(18.dp))
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 140.dp, max = 260.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(TerminalBlack)
+                                .border(1.dp, BorderSubtle, RoundedCornerShape(14.dp))
+                                .padding(12.dp)
+                        ) {
+                            if (logLines.isEmpty()) {
+                                Text(
+                                    "Waiting for GitHub Actions output…\nTap refresh or start a build in Build Studio.",
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 11.sp,
+                                    color = TextSecondary
+                                )
+                            } else {
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    logLines.takeLast(14).forEach { line ->
+                                        val color = when {
+                                            line.contains("error", true) || line.contains("failed", true) -> CrimsonError
+                                            line.contains("success", true) || line.contains("built", true) -> EmeraldGreen
+                                            line.contains("compiling", true) || line.contains("task", true) -> NeonGold
+                                            else -> TextPrimary
+                                        }
+                                        Text(
+                                            text = line,
+                                            fontFamily = FontFamily.Monospace,
+                                            fontSize = 10.5.sp,
+                                            color = color,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 2x2 Info Grid (Image 3)
+                item {
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                        InfoMiniCard(
+                            icon = Icons.Default.Inventory2,
+                            label = "Build ID",
+                            value = bld?.id?.take(12) ?: "#none",
+                            tint = CyanBlue,
+                            onCopy = bld?.id?.let { id -> { clipboard.setText(AnnotatedString(id)) } },
+                            modifier = Modifier.weight(1f)
+                        )
+                        InfoMiniCard(
+                            icon = Icons.Default.Layers,
+                            label = "Branch",
+                            value = bld?.github_branch ?: ui.selectedBranch,
+                            tint = ElectricPurple,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                        InfoMiniCard(
+                            icon = Icons.Default.Commit,
+                            label = "Commit",
+                            value = bld?.commit_sha?.take(8)?.ifBlank { "pending" } ?: "—",
+                            tint = NeonOrangeGlow,
+                            onCopy = bld?.commit_sha?.takeIf { it.isNotBlank() }?.let { sha -> { clipboard.setText(AnnotatedString(sha)) } },
+                            modifier = Modifier.weight(1f)
+                        )
+                        InfoMiniCard(
+                            icon = Icons.Default.Shield,
+                            label = "Status",
+                            value = status,
+                            tint = statusColor,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+
+                // Status waveform banner (Image 3)
+                item {
+                    NeonSpectrumCard(
+                        startColor = NeonOrangeGlow,
+                        endColor = NeonMagenta,
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                Icon(Icons.Default.RocketLaunch, contentDescription = null, tint = NeonGold, modifier = Modifier.size(26.dp))
+                                Spacer(Modifier.width(10.dp))
+                                Column {
+                                    Text(
+                                        when (status) {
+                                            "SUCCESS" -> "Build completed successfully!"
+                                            "FAILURE" -> "Build failed — run AI Fixer!"
+                                            "IN_PROGRESS", "QUEUED" -> "Build is running smoothly!"
+                                            else -> "Ready to track live builds"
+                                        },
+                                        fontWeight = FontWeight.Bold,
+                                        color = NeonGold,
+                                        fontSize = 13.sp
+                                    )
+                                    Text(
+                                        if (status == "FAILURE") "Tap AI Auto-Heal below to diagnose." else "Streaming updates from GitHub Actions",
+                                        fontSize = 11.sp,
+                                        color = TextSecondary
+                                    )
+                                }
+                            }
+                            Canvas(modifier = Modifier.width(68.dp).height(26.dp)) {
+                                val bars = listOf(0.35f, 0.7f, 0.45f, 0.9f, 0.6f, 1f, 0.5f, 0.75f, 0.4f)
+                                val bw = size.width / (bars.size * 1.8f)
+                                bars.forEachIndexed { idx, frac ->
+                                    val bh = size.height * frac
+                                    drawRoundRect(
+                                        brush = Brush.verticalGradient(listOf(NeonGold, NeonMagenta)),
+                                        topLeft = Offset(idx * bw * 1.8f, (size.height - bh) / 2f),
+                                        size = Size(bw, bh),
+                                        cornerRadius = CornerRadius(4f, 4f)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Action buttons
+                item {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = { onNavigate("ai_fixer") }, modifier = Modifier.weight(1f).height(48.dp)) {
+                            Text("AI Auto-Heal", color = ElectricPurple, fontWeight = FontWeight.Bold)
+                        }
+                        GradientButton(
+                            text = "Verify & APK",
+                            icon = Icons.Default.Download,
+                            onClick = {
+                                vm.verifyActiveBuild()
+                                onNavigate("build_results")
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = { vm.cancelActiveBuild() },
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.2.dp, CrimsonError.copy(alpha = 0.7f)),
+                        modifier = Modifier.fillMaxWidth().height(46.dp)
+                    ) {
+                        Icon(Icons.Default.Block, contentDescription = null, tint = CrimsonError, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Cancel Build", color = CrimsonError, fontWeight = FontWeight.Bold)
+                    }
+                    Spacer(Modifier.height(6.dp))
+                }
             }
         }
     }
 }
 
 @Composable
-fun LiveBuildLogsScreen(vm: MainViewModel, onBack: () -> Unit, onNavigate: (String) -> Unit) {
-    val ui by vm.ui.collectAsState()
-    val bld = ui.activeBuild
-    val statusColor = when (bld?.status?.uppercase()) {
-        "SUCCESS" -> EmeraldGreen
-        "FAILURE" -> CrimsonError
-        "CANCELLED" -> AmberWarning
-        "IN_PROGRESS", "QUEUED" -> CyanBlue
-        else -> TextSecondary
-    }
-
-    Column(modifier = Modifier.fillMaxSize().background(GraphiteBlack)) {
-        SmftaTopBar("Live Build Engine", bld?.status ?: "Idle", onBack = onBack) {
-            IconButton(onClick = { vm.refreshActiveBuild() }) {
-                Icon(Icons.Default.Refresh, contentDescription = "Refresh", tint = NeonOrange)
-            }
+private fun MetricMini(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, value: String, color: Color) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(icon, contentDescription = null, tint = color, modifier = Modifier.size(14.dp))
+            Spacer(Modifier.width(4.dp))
+            Text(label, fontSize = 11.sp, color = TextSecondary)
         }
-        LazyColumn(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            item {
-                NeonGlowCard(glowColor = statusColor, modifier = Modifier.fillMaxWidth()) {
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Build ID: ${bld?.id ?: "N/A"}", fontSize = 12.sp, color = TextSecondary)
-                            Text("Run ID: ${bld?.github_run_id ?: 0} • ${bld?.github_branch ?: ""}", fontSize = 12.sp, color = TextSecondary)
-                            if (!bld?.commit_sha.isNullOrBlank()) {
-                                Text("Commit: ${bld?.commit_sha?.take(8)}", fontSize = 11.sp, color = CyanBlue)
-                            }
-                        }
-                        StatusBadge(bld?.status ?: "UNKNOWN", statusColor)
-                    }
-                    Spacer(Modifier.height(10.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        GradientButton("Poll / Refresh", onClick = { vm.startBuildPolling() }, modifier = Modifier.weight(1f))
-                        OutlinedButton(onClick = { vm.cancelActiveBuild() }, modifier = Modifier.weight(1f).height(48.dp)) {
-                            Text("Cancel", color = CrimsonError)
-                        }
-                    }
-                }
-            }
+        Spacer(Modifier.height(2.dp))
+        Text(value, fontSize = 14.sp, fontWeight = FontWeight.ExtraBold, color = color, maxLines = 1)
+    }
+}
 
-            val steps = bld?.steps.orEmpty()
-            if (steps.isNotEmpty()) {
-                item {
-                    NeonGlowCard(glowColor = CyanBlue, modifier = Modifier.fillMaxWidth()) {
-                        Text("GitHub Actions Steps", style = MaterialTheme.typography.titleMedium)
-                        Spacer(Modifier.height(6.dp))
-                        steps.forEach { st ->
-                            val sc = when (st.status) {
-                                "SUCCESS" -> EmeraldGreen
-                                "FAILURE" -> CrimsonError
-                                "IN_PROGRESS" -> CyanBlue
-                                else -> TextSecondary
-                            }
-                            Row(modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text("${st.number}. ${st.name}", fontSize = 12.sp, color = TextPrimary, modifier = Modifier.weight(1f))
-                                Text(st.status, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = sc)
-                            }
-                        }
-                    }
+@Composable
+private fun InfoMiniCard(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    value: String,
+    tint: Color,
+    onCopy: (() -> Unit)? = null,
+    modifier: Modifier = Modifier
+) {
+    NeonGlowCard(glowColor = tint, modifier = modifier) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Column(modifier = Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(14.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text(label, fontSize = 11.sp, color = TextSecondary)
                 }
+                Spacer(Modifier.height(4.dp))
+                Text(value, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-
-            item {
-                GlassCard(accentColor = CyanBlue, modifier = Modifier.fillMaxWidth()) {
-                    Text("Job & Step Logs", style = MaterialTheme.typography.titleMedium)
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        text = ui.activeBuildLogs.ifBlank { "No logs fetched yet. Tap 'Poll / Refresh' after triggering a workflow." },
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 11.sp,
-                        color = TextPrimary
-                    )
-                }
-            }
-
-            item {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = { onNavigate("ai_fixer") }, modifier = Modifier.weight(1f)) {
-                        Text("AI Auto-Heal", color = ElectricPurple)
-                    }
-                    GradientButton("Verify & Download", onClick = {
-                        vm.verifyActiveBuild()
-                        onNavigate("build_results")
-                    }, modifier = Modifier.weight(1f))
+            if (onCopy != null) {
+                IconButton(onClick = onCopy, modifier = Modifier.size(28.dp)) {
+                    Icon(Icons.Default.ContentCopy, contentDescription = "Copy", tint = TextSecondary, modifier = Modifier.size(14.dp))
                 }
             }
         }
@@ -377,78 +1056,89 @@ fun BuildResultsScreen(vm: MainViewModel, onBack: () -> Unit, onNavigate: (Strin
     val ver = ui.verificationResult
     val isVerified = ver?.verified == true
 
-    Column(modifier = Modifier.fillMaxSize().background(GraphiteBlack)) {
-        SmftaTopBar("Build Results", ui.activeBuild?.project_name ?: "Verification", onBack = onBack)
-        LazyColumn(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            item {
-                NeonGlowCard(glowColor = if (isVerified) EmeraldGreen else CrimsonError, modifier = Modifier.fillMaxWidth()) {
-                    if (isVerified) {
-                        StatusBadge(if (ui.activeArtifacts.firstOrNull()?.artifact_type.equals("aab", true)) "BUILD SUCCESSFUL • VERIFIED AAB READY" else "BUILD SUCCESSFUL • VERIFIED APK READY", EmeraldGreen)
-                        Spacer(Modifier.height(8.dp))
-                        Text("SHA-256: ${ver?.sha256}", fontSize = 11.sp, color = CyanBlue)
-                        Text("Signing: ${ver?.signing_status} • Size: ${(ver?.size_bytes ?: 0L) / 1024} KB", fontSize = 12.sp, color = TextSecondary)
-                    } else {
-                        StatusBadge(ver?.verification_status ?: "UNVERIFIED", CrimsonError)
-                        Spacer(Modifier.height(8.dp))
-                        Text(
-                            ver?.reason ?: ui.errorMessage.ifBlank { "Artifact has not passed strict verification yet. Download is disabled." },
-                            color = CrimsonError,
-                            fontSize = 13.sp
-                        )
-                        Spacer(Modifier.height(10.dp))
-                        GradientButton(
-                            text = if (ui.isBusy) "Verifying..." else "Run Strict Verification",
-                            enabled = !ui.isBusy,
-                            onClick = { vm.verifyActiveBuild() },
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-                }
-            }
-
-            if (isVerified) {
-                items(ui.activeArtifacts.filter { it.verified }) { art ->
-                    NeonGlowCard(glowColor = NeonOrange, modifier = Modifier.fillMaxWidth()) {
-                        Text(art.name, style = MaterialTheme.typography.titleMedium)
-                        Text("Type: ${art.artifact_type.uppercase()} • ${art.size_bytes / 1024} KB", style = MaterialTheme.typography.bodyMedium)
-                        if (ui.downloadProgress > 0f && ui.downloadProgress < 1f) {
-                            Spacer(Modifier.height(8.dp))
-                            LinearProgressIndicator(progress = { ui.downloadProgress }, modifier = Modifier.fillMaxWidth(), color = NeonOrange)
-                        }
-                        Spacer(Modifier.height(10.dp))
-                        GradientButton(
-                            text = if (art.artifact_type == "aab") "DOWNLOAD AAB" else "DOWNLOAD APK",
-                            icon = Icons.Default.Download,
-                            enabled = !ui.isBusy,
-                            onClick = { vm.downloadVerifiedArtifact(art) },
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-                }
-            }
-
-            ui.downloadedApkFile?.let { file ->
+    NeonWaveBackdrop {
+        Column(modifier = Modifier.fillMaxSize()) {
+            SmftaTopBar("Build Results", ui.activeBuild?.project_name ?: "Verification", onBack = onBack)
+            LazyColumn(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 item {
-                    NeonGlowCard(glowColor = EmeraldGreen, modifier = Modifier.fillMaxWidth()) {
-                        Text("Saved: ${file.absolutePath}", fontSize = 12.sp, color = EmeraldGreen)
-                        if (file.extension.equals("apk", ignoreCase = true)) {
+                    NeonSpectrumCard(
+                        startColor = if (isVerified) EmeraldGreen else CrimsonError,
+                        endColor = ElectricPurple,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        if (isVerified) {
+                            StatusBadge(
+                                if (ui.activeArtifacts.firstOrNull()?.artifact_type.equals("aab", true))
+                                    "BUILD SUCCESSFUL • VERIFIED AAB READY"
+                                else "BUILD SUCCESSFUL • VERIFIED APK READY",
+                                EmeraldGreen
+                            )
                             Spacer(Modifier.height(8.dp))
+                            Text("SHA-256: ${ver?.sha256}", fontSize = 11.sp, color = CyanBlue)
+                            Text("Signing: ${ver?.signing_status} • Size: ${(ver?.size_bytes ?: 0L) / 1024} KB", fontSize = 12.sp, color = TextSecondary)
+                        } else {
+                            StatusBadge(ver?.verification_status ?: "UNVERIFIED", CrimsonError)
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                ver?.reason ?: ui.errorMessage.ifBlank { "Artifact has not passed strict verification yet. Download is disabled." },
+                                color = CrimsonError,
+                                fontSize = 13.sp
+                            )
+                            Spacer(Modifier.height(10.dp))
                             GradientButton(
-                                text = "Install APK on Device",
-                                icon = Icons.Default.InstallMobile,
-                                accentStart = EmeraldGreen,
-                                accentEnd = CyanBlue,
-                                onClick = { vm.installDownloadedApk(file) },
+                                text = if (ui.isBusy) "Verifying..." else "Run Strict Verification",
+                                enabled = !ui.isBusy,
+                                onClick = { vm.verifyActiveBuild() },
                                 modifier = Modifier.fillMaxWidth()
                             )
                         }
                     }
                 }
-            }
 
-            item {
-                OutlinedButton(onClick = { onNavigate("apk_library") }, modifier = Modifier.fillMaxWidth()) {
-                    Text("Open APK Library", color = TextPrimary)
+                if (isVerified) {
+                    items(ui.activeArtifacts.filter { it.verified }) { art ->
+                        NeonGlowCard(glowColor = NeonOrange, modifier = Modifier.fillMaxWidth()) {
+                            Text(art.name, style = MaterialTheme.typography.titleMedium)
+                            Text("Type: ${art.artifact_type.uppercase()} • ${art.size_bytes / 1024} KB", style = MaterialTheme.typography.bodyMedium)
+                            if (ui.downloadProgress > 0f && ui.downloadProgress < 1f) {
+                                Spacer(Modifier.height(8.dp))
+                                LinearProgressIndicator(progress = { ui.downloadProgress }, modifier = Modifier.fillMaxWidth(), color = NeonOrange)
+                            }
+                            Spacer(Modifier.height(10.dp))
+                            GradientButton(
+                                text = if (art.artifact_type == "aab") "DOWNLOAD AAB" else "DOWNLOAD APK",
+                                icon = Icons.Default.Download,
+                                enabled = !ui.isBusy,
+                                onClick = { vm.downloadVerifiedArtifact(art) },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
+                }
+
+                ui.downloadedApkFile?.let { file ->
+                    item {
+                        NeonGlowCard(glowColor = EmeraldGreen, modifier = Modifier.fillMaxWidth()) {
+                            Text("Saved: ${file.absolutePath}", fontSize = 12.sp, color = EmeraldGreen)
+                            if (file.extension.equals("apk", ignoreCase = true)) {
+                                Spacer(Modifier.height(8.dp))
+                                GradientButton(
+                                    text = "Install APK on Device",
+                                    icon = Icons.Default.InstallMobile,
+                                    accentStart = EmeraldGreen,
+                                    accentEnd = CyanBlue,
+                                    onClick = { vm.installDownloadedApk(file) },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                        }
+                    }
+                }
+
+                item {
+                    OutlinedButton(onClick = { onNavigate("apk_library") }, modifier = Modifier.fillMaxWidth()) {
+                        Text("Open APK Library", color = TextPrimary)
+                    }
                 }
             }
         }

@@ -1,6 +1,7 @@
 package com.smfta.appsbuild.ui.theme
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -15,6 +16,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
@@ -22,10 +24,144 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.smfta.appsbuild.R
+
+val SmftaOrangePurpleBrush: Brush
+    get() = Brush.horizontalGradient(listOf(NeonOrangeGlow, NeonOrange, NeonMagenta, ElectricPurple))
+
+val SmftaSpectrumBorderBrush: Brush
+    get() = Brush.linearGradient(listOf(NeonOrangeGlow, NeonOrange.copy(alpha = 0.7f), ElectricPurple, CyanBlue.copy(alpha = 0.6f)))
+
+@Composable
+fun NeonWaveBackdrop(modifier: Modifier = Modifier, content: @Composable BoxScope.() -> Unit) {
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(GraphiteBlack)
+    ) {
+        Image(
+            painter = painterResource(id = R.drawable.img_neon_header_wave),
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(220.dp)
+                .align(Alignment.TopCenter)
+                .alpha(0.55f)
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(240.dp)
+                .align(Alignment.TopCenter)
+                .background(
+                    Brush.verticalGradient(
+                        listOf(
+                            Color.Transparent,
+                            GraphiteBlack.copy(alpha = 0.65f),
+                            GraphiteBlack
+                        )
+                    )
+                )
+        )
+        content()
+    }
+}
+
+@Composable
+fun SmftaBrandHeader(
+    userInitial: String = "S",
+    notificationCount: Int = 0,
+    onNotificationsClick: () -> Unit,
+    onProfileClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(44.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(Brush.linearGradient(listOf(Color(0xFF28180C), Color(0xFF150F20))))
+                .border(1.2.dp, Brush.linearGradient(listOf(NeonOrangeGlow, NeonOrange)), RoundedCornerShape(14.dp)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(Icons.Default.Build, contentDescription = null, tint = NeonOrangeGlow, modifier = Modifier.size(22.dp))
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                buildAnnotatedString {
+                    withStyle(SpanStyle(color = TextPrimary, fontWeight = FontWeight.ExtraBold)) { append("SMFTA ") }
+                    withStyle(SpanStyle(color = NeonOrangeGlow, fontWeight = FontWeight.ExtraBold)) { append("Apps ") }
+                    withStyle(SpanStyle(color = TextPrimary, fontWeight = FontWeight.ExtraBold)) { append("Build") }
+                },
+                fontSize = 18.sp
+            )
+            Text("Build • Deploy • Grow", fontSize = 11.sp, color = TextSecondary)
+        }
+        Box(modifier = Modifier.size(42.dp)) {
+            IconButton(
+                onClick = onNotificationsClick,
+                modifier = Modifier
+                    .size(40.dp)
+                    .align(Alignment.Center)
+                    .clip(CircleShape)
+                    .background(CardDark.copy(alpha = 0.85f))
+                    .border(1.dp, BorderSubtle, CircleShape)
+            ) {
+                Icon(Icons.Default.Notifications, contentDescription = "Notifications", tint = TextPrimary, modifier = Modifier.size(20.dp))
+            }
+            if (notificationCount > 0) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .offset(x = (-1).dp, y = 1.dp)
+                        .size(18.dp)
+                        .clip(CircleShape)
+                        .background(CrimsonError),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        if (notificationCount > 9) "9+" else notificationCount.toString(),
+                        color = Color.White,
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.width(8.dp))
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .clip(CircleShape)
+                .background(Brush.linearGradient(listOf(CyanBlue, ElectricPurple, NeonMagenta)))
+                .border(1.5.dp, Color.White.copy(alpha = 0.35f), CircleShape)
+                .clickable(onClick = onProfileClick),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                userInitial.take(1).uppercase().ifBlank { "S" },
+                color = Color.White,
+                fontWeight = FontWeight.ExtraBold,
+                fontSize = 16.sp
+            )
+        }
+    }
+}
 
 @Composable
 fun GlassCard(
@@ -35,21 +171,27 @@ fun GlassCard(
     content: @Composable ColumnScope.() -> Unit
 ) {
     val shape = RoundedCornerShape(18.dp)
-    val baseMod = modifier
-        .clip(shape)
-        .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+    val borderBrush = Brush.linearGradient(
+        listOf(
+            accentColor.copy(alpha = 0.72f),
+            BorderSubtle,
+            ElectricPurple.copy(alpha = 0.38f)
+        )
+    )
     Surface(
-        modifier = baseMod,
+        modifier = modifier
+            .clip(shape)
+            .border(1.1.dp, borderBrush, shape)
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
         shape = shape,
-        color = CardGlass,
-        border = BorderStroke(1.dp, accentColor.copy(alpha = 0.35f))
+        color = CardGlass
     ) {
         Column(
             modifier = Modifier
                 .background(
                     Brush.verticalGradient(
                         listOf(
-                            accentColor.copy(alpha = 0.10f),
+                            accentColor.copy(alpha = 0.11f),
                             CardDark.copy(alpha = 0.94f)
                         )
                     )
@@ -61,58 +203,72 @@ fun GlassCard(
 }
 
 @Composable
+fun NeonSpectrumCard(
+    modifier: Modifier = Modifier,
+    startColor: Color = NeonOrangeGlow,
+    endColor: Color = ElectricPurple,
+    onClick: (() -> Unit)? = null,
+    contentPadding: PaddingValues = PaddingValues(16.dp),
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val shape = RoundedCornerShape(20.dp)
+    Box(
+        modifier = modifier
+            .clip(shape)
+            .background(
+                Brush.linearGradient(
+                    listOf(Color(0xFF161422), Color(0xFF0D0F18), Color(0xFF141022)),
+                    start = Offset(0f, 0f),
+                    end = Offset(600f, 500f)
+                )
+            )
+            .border(
+                width = 1.3.dp,
+                brush = Brush.linearGradient(
+                    listOf(startColor.copy(alpha = 0.85f), startColor.copy(alpha = 0.25f), endColor.copy(alpha = 0.85f))
+                ),
+                shape = shape
+            )
+            .drawBehind {
+                drawRoundRect(
+                    brush = Brush.radialGradient(
+                        listOf(startColor.copy(alpha = 0.20f), Color.Transparent),
+                        center = Offset(size.width * 0.08f, size.height * 0.12f),
+                        radius = size.width * 0.55f
+                    ),
+                    cornerRadius = CornerRadius(20.dp.toPx(), 20.dp.toPx())
+                )
+                drawRoundRect(
+                    brush = Brush.radialGradient(
+                        listOf(endColor.copy(alpha = 0.18f), Color.Transparent),
+                        center = Offset(size.width * 0.92f, size.height * 0.88f),
+                        radius = size.width * 0.55f
+                    ),
+                    cornerRadius = CornerRadius(20.dp.toPx(), 20.dp.toPx())
+                )
+            }
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            .padding(contentPadding)
+    ) {
+        Column(content = content)
+    }
+}
+
+@Composable
 fun NeonGlowCard(
     modifier: Modifier = Modifier,
     glowColor: Color,
     onClick: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    val shape = RoundedCornerShape(18.dp)
-    Box(
-        modifier = modifier
-            .clip(shape)
-            .background(
-                Brush.linearGradient(
-                    colors = listOf(Color(0xFF151923), Color(0xFF0E1118)),
-                    start = Offset(0f, 0f),
-                    end = Offset(400f, 400f)
-                )
-            )
-            .border(
-                width = 1.dp,
-                brush = Brush.linearGradient(
-                    colors = listOf(
-                        glowColor.copy(alpha = 0.55f),
-                        BorderSubtle,
-                        glowColor.copy(alpha = 0.25f)
-                    )
-                ),
-                shape = shape
-            )
-            .drawBehind {
-                // Bottom-left neon glow accent matching the reference UI
-                drawRoundRect(
-                    brush = Brush.radialGradient(
-                        colors = listOf(glowColor.copy(alpha = 0.28f), Color.Transparent),
-                        center = Offset(size.width * 0.18f, size.height * 0.95f),
-                        radius = size.width * 0.65f
-                    ),
-                    cornerRadius = CornerRadius(18.dp.toPx(), 18.dp.toPx())
-                )
-                drawLine(
-                    brush = Brush.horizontalGradient(
-                        listOf(glowColor, glowColor.copy(alpha = 0.1f), Color.Transparent)
-                    ),
-                    start = Offset(14.dp.toPx(), size.height - 1.dp.toPx()),
-                    end = Offset(size.width * 0.65f, size.height - 1.dp.toPx()),
-                    strokeWidth = 2.5.dp.toPx()
-                )
-            }
-            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
-            .padding(14.dp)
-    ) {
-        Column(content = content)
-    }
+    NeonSpectrumCard(
+        modifier = modifier,
+        startColor = glowColor,
+        endColor = if (glowColor == ElectricPurple) CyanBlue else ElectricPurple,
+        onClick = onClick,
+        contentPadding = PaddingValues(14.dp),
+        content = content
+    )
 }
 
 @Composable
@@ -121,8 +277,8 @@ fun CircularArrowButton(accentColor: Color) {
         modifier = Modifier
             .size(30.dp)
             .clip(CircleShape)
-            .background(accentColor.copy(alpha = 0.14f))
-            .border(1.dp, accentColor.copy(alpha = 0.35f), CircleShape),
+            .background(accentColor.copy(alpha = 0.16f))
+            .border(1.dp, accentColor.copy(alpha = 0.45f), CircleShape),
         contentAlignment = Alignment.Center
     ) {
         Icon(
@@ -141,32 +297,38 @@ fun GradientButton(
     modifier: Modifier = Modifier,
     icon: ImageVector? = null,
     enabled: Boolean = true,
-    accentStart: Color = NeonOrange,
-    accentEnd: Color = NeonOrangeGlow
+    accentStart: Color = NeonOrangeGlow,
+    accentEnd: Color = ElectricPurple,
+    textColor: Color = Color.White
 ) {
-    val shape = RoundedCornerShape(14.dp)
+    val shape = RoundedCornerShape(16.dp)
     val brush = if (enabled) {
         Brush.horizontalGradient(listOf(accentStart, accentEnd))
     } else {
-        Brush.horizontalGradient(listOf(TextMuted.copy(alpha = 0.4f), TextMuted.copy(alpha = 0.4f)))
+        Brush.horizontalGradient(listOf(TextMuted.copy(alpha = 0.35f), TextMuted.copy(alpha = 0.35f)))
     }
     Box(
         modifier = modifier
-            .height(48.dp)
+            .height(50.dp)
             .clip(shape)
             .background(brush)
+            .border(
+                1.dp,
+                if (enabled) Color.White.copy(alpha = 0.25f) else BorderSubtle,
+                shape
+            )
             .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 18.dp),
         contentAlignment = Alignment.Center
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
             if (icon != null) {
-                Icon(icon, contentDescription = null, tint = GraphiteBlack, modifier = Modifier.size(18.dp))
+                Icon(icon, contentDescription = null, tint = if (enabled) textColor else TextSecondary, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
             }
             Text(
                 text = text,
-                color = GraphiteBlack,
+                color = if (enabled) textColor else TextSecondary,
                 fontWeight = FontWeight.Bold,
                 fontSize = 14.sp,
                 maxLines = 1,
@@ -181,13 +343,15 @@ fun StatusBadge(label: String, color: Color) {
     Surface(
         shape = RoundedCornerShape(50),
         color = color.copy(alpha = 0.16f),
-        border = BorderStroke(1.dp, color.copy(alpha = 0.45f))
+        border = BorderStroke(1.dp, color.copy(alpha = 0.55f))
     ) {
         Text(
             text = label,
             color = color,
             fontSize = 11.sp,
-            fontWeight = FontWeight.SemiBold,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
         )
     }
@@ -203,7 +367,7 @@ fun SmftaTopBar(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (onBack != null) {
@@ -212,7 +376,7 @@ fun SmftaTopBar(
                 modifier = Modifier
                     .size(40.dp)
                     .clip(CircleShape)
-                    .background(CardDark)
+                    .background(CardDark.copy(alpha = 0.9f))
                     .border(1.dp, BorderSubtle, CircleShape)
             ) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = TextPrimary)
@@ -220,9 +384,9 @@ fun SmftaTopBar(
             Spacer(Modifier.width(12.dp))
         }
         Column(modifier = Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (!subtitle.isNullOrBlank()) {
-                Text(subtitle, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(subtitle, style = MaterialTheme.typography.labelMedium, color = TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
         actions()
@@ -237,64 +401,75 @@ fun SmftaBottomNavBar(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .background(Color(0xFF0A0C11))
-            .border(BorderStroke(1.dp, BorderSubtle))
+            .background(Color(0xFF07080F))
+            .drawBehind {
+                drawLine(
+                    brush = Brush.horizontalGradient(listOf(NeonOrange.copy(alpha = 0.35f), ElectricPurple.copy(alpha = 0.45f), CyanBlue.copy(alpha = 0.35f))),
+                    start = Offset(0f, 0f),
+                    end = Offset(size.width, 0f),
+                    strokeWidth = 1.dp.toPx()
+                )
+            }
             .navigationBarsPadding()
-            .padding(top = 8.dp, bottom = 10.dp)
+            .padding(horizontal = 8.dp, vertical = 6.dp)
     ) {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp),
+            modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceAround,
             verticalAlignment = Alignment.CenterVertically
         ) {
             NavItem("Overview", Icons.Default.Home, currentRoute == "overview") { onNavigate("overview") }
             NavItem("Import", Icons.Default.Download, currentRoute == "import_project") { onNavigate("import_project") }
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier.clickable { onNavigate("build_apk") }
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(54.dp)
-                        .clip(CircleShape)
-                        .background(Brush.radialGradient(listOf(NeonOrangeGlow, NeonOrange, Color(0xFFD9480F))))
-                        .border(2.dp, Color(0xFFFFB26B), CircleShape),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(Icons.Default.RocketLaunch, contentDescription = "Build APK", tint = TextPrimary, modifier = Modifier.size(26.dp))
-                }
-                Spacer(Modifier.height(3.dp))
-                Text("Build APK", fontSize = 11.sp, color = NeonOrange, fontWeight = FontWeight.SemiBold)
-            }
+            NavItem("Build APK", Icons.Default.RocketLaunch, currentRoute == "build_apk", highlightOrange = true) { onNavigate("build_apk") }
             NavItem("AI Fixer", Icons.Default.AutoFixHigh, currentRoute == "ai_fixer") { onNavigate("ai_fixer") }
-            NavItem("Library", Icons.Default.Folder, currentRoute == "project_library") { onNavigate("project_library") }
+            NavItem("Settings", Icons.Default.Settings, currentRoute == "settings" || currentRoute == "user_profile") { onNavigate("settings") }
         }
     }
 }
 
 @Composable
-private fun NavItem(label: String, icon: ImageVector, selected: Boolean, onClick: () -> Unit) {
-    val tint = if (selected) NeonOrange else TextSecondary
+private fun NavItem(
+    label: String,
+    icon: ImageVector,
+    selected: Boolean,
+    highlightOrange: Boolean = false,
+    onClick: () -> Unit
+) {
+    val activeBrush = if (highlightOrange) {
+        Brush.verticalGradient(listOf(NeonOrangeGlow.copy(alpha = 0.95f), NeonOrange.copy(alpha = 0.85f)))
+    } else {
+        Brush.verticalGradient(listOf(NeonOrange.copy(alpha = 0.25f), ElectricPurple.copy(alpha = 0.28f)))
+    }
+    val tint = when {
+        selected && highlightOrange -> Color.White
+        selected -> NeonOrangeGlow
+        else -> TextSecondary
+    }
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(14.dp))
+            .then(
+                if (selected) {
+                    Modifier
+                        .background(activeBrush)
+                        .border(1.dp, if (highlightOrange) NeonGold else NeonOrangeGlow.copy(alpha = 0.7f), RoundedCornerShape(14.dp))
+                } else Modifier
+            )
             .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 4.dp)
+            .padding(horizontal = 12.dp, vertical = 7.dp)
     ) {
-        Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(22.dp))
-        Spacer(Modifier.height(3.dp))
-        Text(label, fontSize = 11.sp, color = tint, fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal)
-        if (selected) {
-            Spacer(Modifier.height(3.dp))
+        Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(20.dp))
+        Spacer(Modifier.height(2.dp))
+        Text(label, fontSize = 10.sp, color = tint, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium, maxLines = 1)
+        if (selected && !highlightOrange) {
+            Spacer(Modifier.height(2.dp))
             Box(
                 modifier = Modifier
-                    .width(24.dp)
+                    .width(22.dp)
                     .height(2.dp)
                     .clip(CircleShape)
-                    .background(NeonOrange)
+                    .background(Brush.horizontalGradient(listOf(NeonOrangeGlow, ElectricPurple)))
             )
         }
     }

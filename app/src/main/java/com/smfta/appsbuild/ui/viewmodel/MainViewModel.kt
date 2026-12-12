@@ -80,7 +80,8 @@ data class UiState(
     val repairBuildResult: String = "NOT_TESTED",
     val rescanChecks: List<DiagnosticCheckDto> = emptyList(),
     val signingKeystoreName: String = "",
-    val workflowInstalled: Boolean? = null
+    val workflowInstalled: Boolean? = null,
+    val githubConnected: Boolean = false
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -117,7 +118,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _ui.update { it.copy(buildQueue = rows.mapIndexed { i, q -> q.toQueueDto(i + 1) }) }
             }
         }
-        viewModelScope.launch { if (settings.value.githubUsername.isNotBlank()) loadRepositories() }
+        viewModelScope.launch {
+            val savedSettings = settingsStore.settingsFlow.first()
+            val savedToken = tokenStore.readSecret(SecureTokenStore.KEY_GITHUB_TOKEN).orEmpty()
+            if (savedToken.isNotBlank()) {
+                _ui.update { it.copy(githubConnected = true) }
+                loadRepositories()
+            } else if (savedSettings.githubUsername.isNotBlank()) {
+                settingsStore.setGithubUsername("")
+                _ui.update { it.copy(githubConnected = false) }
+            }
+        }
         viewModelScope.launch {
             db.aiProviderDao().observeAll().collect { rows ->
                 val list = rows.map { provider ->
@@ -132,11 +143,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun clearMessages() { _ui.update { it.copy(statusMessage = "", errorMessage = "") } }
     fun completeOnboarding() { viewModelScope.launch { settingsStore.setOnboardingDone(true) } }
 
-    fun logout(onDone: () -> Unit) {
+    fun logout(onDone: () -> Unit = {}) {
         viewModelScope.launch {
             tokenStore.clearSecret(SecureTokenStore.KEY_GITHUB_TOKEN)
             settingsStore.setGithubUsername("")
-            _ui.update { it.copy(repos = emptyList(), branches = emptyList(), selectedRepo = null, statusMessage = "GitHub disconnected.") }
+            _ui.update {
+                it.copy(
+                    githubConnected = false,
+                    repos = emptyList(),
+                    branches = emptyList(),
+                    selectedRepo = null,
+                    workflowInstalled = null,
+                    statusMessage = "GitHub disconnected."
+                )
+            }
             onDone()
         }
     }
@@ -147,7 +167,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             settingsStore.setGithubUsername("")
             settingsStore.setDriveEmail("")
             GoogleSignIn.getClient(app, GoogleDriveAuth.signInOptions(app)).signOut()
-            _ui.update { it.copy(repos = emptyList(), branches = emptyList(), aiProviders = emptyList(), statusMessage = "All encrypted GitHub, AI and Drive tokens were cleared from this device.") }
+            _ui.update { it.copy(githubConnected = false, repos = emptyList(), branches = emptyList(), selectedRepo = null, aiProviders = emptyList(), statusMessage = "All encrypted GitHub, AI and Drive tokens were cleared from this device.") }
         }
     }
 
@@ -197,25 +217,71 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun connectGitHub(token: String, onSuccess: () -> Unit = {}) {
+        val clean = token.trim()
+        if (clean.isBlank()) {
+            _ui.update { it.copy(errorMessage = "Please enter a valid GitHub Personal Access Token.") }
+            return
+        }
         viewModelScope.launch {
             _ui.update { it.copy(isBusy = true, errorMessage = "", statusMessage = "Validating GitHub token…") }
             runCatching {
-                val user = withContext(Dispatchers.IO) { github.user(auth(token.trim())) }
-                tokenStore.saveSecret(SecureTokenStore.KEY_GITHUB_TOKEN, token.trim())
+                val user = withContext(Dispatchers.IO) { github.user(auth(clean)) }
+                tokenStore.saveSecret(SecureTokenStore.KEY_GITHUB_TOKEN, clean)
                 settingsStore.setGithubUsername(user.login)
+                if (!user.name.isNullOrBlank() || !user.email.isNullOrBlank()) {
+                    val current = settingsStore.settingsFlow.first()
+                    settingsStore.setUserProfile(
+                        user.email?.takeIf { it.isNotBlank() } ?: current.userEmail,
+                        user.name?.takeIf { it.isNotBlank() } ?: current.userDisplayName.ifBlank { user.login }
+                    )
+                }
                 user
             }.onSuccess { user ->
-                _ui.update { it.copy(isBusy = false, statusMessage = "GitHub connected as @${user.login}.", errorMessage = "") }
+                _ui.update {
+                    it.copy(
+                        isBusy = false,
+                        githubConnected = true,
+                        statusMessage = "Connected permanently as @${user.login}.",
+                        errorMessage = ""
+                    )
+                }
+                // Silently fetch repos in background without forcing navigation away
+                loadRepositories()
                 onSuccess()
             }.onFailure { e -> _ui.update { it.copy(isBusy = false, errorMessage = githubError(e)) } }
         }
     }
     fun loadRepositories() {
         viewModelScope.launch {
+            val savedToken = tokenStore.readSecret(SecureTokenStore.KEY_GITHUB_TOKEN).orEmpty()
+            if (savedToken.isBlank()) {
+                _ui.update { it.copy(isBusy = false, githubConnected = false, errorMessage = "GitHub is not connected. Add a Personal Access Token.") }
+                return@launch
+            }
             _ui.update { it.copy(isBusy = true, errorMessage = "") }
-            runCatching { val t = githubToken(); withContext(Dispatchers.IO) { github.repos(auth(t)).map { RepoDto(it.id, it.name, it.fullName, it.isPrivate, it.defaultBranch, it.htmlUrl) } } }
-                .onSuccess { list -> _ui.update { it.copy(isBusy = false, repos = list) } }
-                .onFailure { e -> _ui.update { it.copy(isBusy = false, errorMessage = githubError(e)) } }
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    github.repos(auth(savedToken)).map { RepoDto(it.id, it.name, it.fullName, it.isPrivate, it.defaultBranch, it.htmlUrl) }
+                }
+            }.onSuccess { list ->
+                _ui.update { state ->
+                    val preservedRepo = state.selectedRepo?.let { sel -> list.firstOrNull { it.full_name == sel.full_name } }
+                        ?: state.selectedProject?.githubRepo?.takeIf { it.isNotBlank() }?.let { projRepo -> list.firstOrNull { it.full_name == projRepo } }
+                    state.copy(
+                        isBusy = false,
+                        githubConnected = true,
+                        repos = list,
+                        selectedRepo = preservedRepo ?: state.selectedRepo
+                    )
+                }
+            }.onFailure { e ->
+                val isAuthFailure = e is retrofit2.HttpException && e.code() == 401
+                if (isAuthFailure) {
+                    tokenStore.clearSecret(SecureTokenStore.KEY_GITHUB_TOKEN)
+                    settingsStore.setGithubUsername("")
+                }
+                _ui.update { it.copy(isBusy = false, githubConnected = !isAuthFailure && it.githubConnected, errorMessage = githubError(e)) }
+            }
         }
     }
     fun selectRepoAndLoadBranches(repo: RepoDto) {
