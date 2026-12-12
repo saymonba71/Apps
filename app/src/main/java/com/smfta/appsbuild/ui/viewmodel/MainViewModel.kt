@@ -1117,9 +1117,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val build = _ui.value.activeBuild
         val file = _ui.value.downloadedApkFile
         val report = _ui.value.inspectionReport
+        val repoName = _ui.value.selectedRepo?.full_name ?: project?.githubRepo.orEmpty()
+        val hasAi = _ui.value.aiProviders.any { it.enabled }
+        val driveConnected = settings.value.driveEmail.isNotBlank()
         val checks = listOf(
+            DiagnosticCheckDto("GitHub Connection", if (_ui.value.githubConnected) "PASS" else "FAIL", if (_ui.value.githubConnected) "ACTIVE • @${settings.value.githubUsername.ifBlank { "connected" }}" else "No valid GitHub token"),
+            DiagnosticCheckDto("Repository Access", if (repoName.isNotBlank()) "PASS" else "NOT_TESTED", repoName.ifBlank { "Select a repository in Build Studio" }),
+            DiagnosticCheckDto("Build Workflow", when (_ui.value.workflowInstalled) { true -> "PASS"; false -> "FAIL"; else -> "NOT_TESTED" }, if (_ui.value.workflowInstalled == true) "smfta-android-build.yml installed" else "Check or install workflow in Build Studio"),
             DiagnosticCheckDto("Project Source", if (project != null) "PASS" else "NOT_TESTED", project?.localPath ?: "No project selected"),
             DiagnosticCheckDto("Local Gradle Project", if (project?.isGradleProject == true && File(project.localPath).exists()) "PASS" else "NOT_TESTED", "Only local project directories are inspected."),
+            DiagnosticCheckDto("AI Provider", if (hasAi) "PASS" else "NOT_TESTED", if (hasAi) "${settings.value.aiProvider} • ${settings.value.aiModelName}" else "Configure an AI provider key for Auto-Fix"),
+            DiagnosticCheckDto("Google Drive Backup", if (driveConnected) "PASS" else "NOT_TESTED", if (driveConnected) "CONNECTED • ${settings.value.driveEmail}" else "Optional cloud backup not connected"),
             DiagnosticCheckDto("GitHub Actions", build?.status ?: "NOT_TESTED", build?.github_run_id?.let { "Run #$it" } ?: "No active run"),
             DiagnosticCheckDto("APK Artifact", if (file?.exists() == true && file.extension.equals("apk", true)) "PASS" else "NOT_TESTED", file?.name ?: "No APK saved"),
             DiagnosticCheckDto("APK Signature", if (report != null && !report.isAab && report.isSigned) "PASS" else "NOT_TESTED", report?.certificateSubject ?: "Not inspected"),

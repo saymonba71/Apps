@@ -136,11 +136,14 @@ fun BuildApkScreen(vm: MainViewModel, onBack: () -> Unit, onNavigate: (String) -
     val ui by vm.ui.collectAsState()
     val settings by vm.settings.collectAsState()
     val notifications by vm.notifications.collectAsState()
+    val builds by vm.builds.collectAsState()
     var tokenInput by remember { mutableStateOf("") }
     var showRepoDialog by remember { mutableStateOf(false) }
     var repoSearch by remember { mutableStateOf("") }
     var showAdvanced by remember { mutableStateOf(false) }
+    var showInlineLogs by remember { mutableStateOf(false) }
     val isConnected = ui.githubConnected || settings.githubUsername.isNotBlank()
+    val hasRepo = ui.selectedRepo != null || !ui.selectedProject?.githubRepo.isNullOrBlank()
 
     LaunchedEffect(ui.selectedRepo?.full_name, ui.selectedProject?.githubRepo) {
         vm.checkBuildWorkflow()
@@ -190,6 +193,36 @@ fun BuildApkScreen(vm: MainViewModel, onBack: () -> Unit, onNavigate: (String) -
                     }
                 }
 
+                // Live Connection Status Strip (real state only, never fake)
+                item {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        item {
+                            StatusBadge(
+                                label = if (isConnected) "GitHub • ACTIVE" else "GitHub • OFFLINE",
+                                color = if (isConnected) EmeraldGreen else AmberWarning
+                            )
+                        }
+                        item {
+                            StatusBadge(
+                                label = if (hasRepo) "Repository • CONNECTED" else "Repo • UNSELECTED",
+                                color = if (hasRepo) CyanBlue else TextSecondary
+                            )
+                        }
+                        item {
+                            StatusBadge(
+                                label = if (ui.workflowInstalled == true) "Build Engine • ACTIVE" else "Engine • CHECK",
+                                color = if (ui.workflowInstalled == true) EmeraldGreen else AmberWarning
+                            )
+                        }
+                        item {
+                            StatusBadge(
+                                label = if (settings.driveEmail.isNotBlank()) "Drive • CONNECTED" else "Drive • OPTIONAL",
+                                color = if (settings.driveEmail.isNotBlank()) ElectricPurple else TextSecondary
+                            )
+                        }
+                    }
+                }
+
                 // 1. GitHub Connection Card (Single-page, never auto-jumps to repos!)
                 item {
                     NeonSpectrumCard(
@@ -224,7 +257,7 @@ fun BuildApkScreen(vm: MainViewModel, onBack: () -> Unit, onNavigate: (String) -
                                 }
                             }
                             StatusBadge(
-                                label = if (isConnected) "● CONNECTED" else "OFFLINE",
+                                label = if (isConnected) "● ACTIVE" else "OFFLINE",
                                 color = if (isConnected) EmeraldGreen else AmberWarning
                             )
                         }
@@ -452,14 +485,35 @@ fun BuildApkScreen(vm: MainViewModel, onBack: () -> Unit, onNavigate: (String) -
                     }
                 }
 
-                // Inline Active Build Status Card (no forced page jump!)
+                // Inline Active Build Status Card (Progress %, Stage, Logs, Error, Download — single page!)
                 ui.activeBuild?.let { bld ->
                     item {
-                        val statusColor = when (bld.status.uppercase()) {
+                        val st = bld.status.uppercase()
+                        val statusColor = when (st) {
                             "SUCCESS" -> EmeraldGreen
                             "FAILURE" -> CrimsonError
                             "CANCELLED" -> AmberWarning
                             else -> CyanBlue
+                        }
+                        val progressPct = when (st) {
+                            "SUCCESS" -> 100
+                            "FAILURE", "CANCELLED" -> 55
+                            "IN_PROGRESS" -> 67
+                            "QUEUED" -> 22
+                            else -> 10
+                        }
+                        val stageText = when (st) {
+                            "SUCCESS" -> "Build Verified • Ready to Download"
+                            "FAILURE" -> "Build Failed • Review Error or Auto-Fix"
+                            "CANCELLED" -> "Build Cancelled"
+                            "IN_PROGRESS" -> "Compiling Android Package in GitHub Actions..."
+                            "QUEUED" -> "Queued for Cloud Runner..."
+                            else -> st
+                        }
+                        val lastErrLine = remember(ui.activeBuildLogs, st) {
+                            if (st != "FAILURE") "" else ui.activeBuildLogs.lineSequence()
+                                .lastOrNull { it.contains("ERROR", true) || it.contains("FAILURE", true) || it.contains("Exception", true) }
+                                ?.trim()?.take(180) ?: "Build failed. Expand logs or run AI Auto-Fix."
                         }
                         NeonSpectrumCard(
                             startColor = statusColor,
@@ -473,29 +527,99 @@ fun BuildApkScreen(vm: MainViewModel, onBack: () -> Unit, onNavigate: (String) -
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text("Active Build #${bld.github_run_id}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                                    Text("${bld.github_repo} • ${bld.github_branch}", fontSize = 11.sp, color = TextSecondary)
+                                    Text("${bld.github_repo} • ${bld.github_branch}", fontSize = 11.sp, color = TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
-                                StatusBadge(bld.status, statusColor)
+                                StatusBadge(if (st == "SUCCESS") "● SUCCESS" else st, statusColor)
                             }
                             Spacer(Modifier.height(10.dp))
-                            if (bld.status !in setOf("SUCCESS", "FAILURE", "CANCELLED")) {
-                                LinearProgressIndicator(modifier = Modifier.fillMaxWidth().clip(CircleShape), color = NeonOrangeGlow)
-                                Spacer(Modifier.height(10.dp))
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text(stageText, fontSize = 11.sp, color = statusColor, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                                Text("$progressPct%", fontSize = 12.sp, color = NeonGold, fontWeight = FontWeight.ExtraBold)
                             }
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                OutlinedButton(onClick = { onNavigate("live_build_logs") }, modifier = Modifier.weight(1f)) {
-                                    Text("Live Logs", color = CyanBlue, fontSize = 12.sp)
-                                }
-                                GradientButton(
-                                    text = if (bld.status == "SUCCESS") "Results / APK" else "Refresh",
-                                    accentStart = if (bld.status == "SUCCESS") EmeraldGreen else NeonOrange,
-                                    accentEnd = CyanBlue,
-                                    onClick = {
-                                        if (bld.status == "SUCCESS") onNavigate("build_results")
-                                        else vm.refreshActiveBuild()
-                                    },
-                                    modifier = Modifier.weight(1f)
+                            Spacer(Modifier.height(6.dp))
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(8.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xFF1A1D2B))
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth(progressPct / 100f)
+                                        .fillMaxHeight()
+                                        .clip(CircleShape)
+                                        .background(Brush.horizontalGradient(listOf(NeonGold, NeonOrange, statusColor)))
                                 )
+                            }
+                            if (lastErrLine.isNotBlank()) {
+                                Spacer(Modifier.height(8.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(CrimsonError.copy(alpha = 0.14f))
+                                        .border(1.dp, CrimsonError.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                                        .padding(10.dp)
+                                ) {
+                                    Text(lastErrLine, color = CrimsonError, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                                }
+                            }
+                            if (showInlineLogs) {
+                                Spacer(Modifier.height(8.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(TerminalBlack)
+                                        .border(1.dp, BorderSubtle, RoundedCornerShape(10.dp))
+                                        .padding(10.dp)
+                                ) {
+                                    val snippet = ui.activeBuildLogs.lines().filter { it.isNotBlank() }.takeLast(8).joinToString("\n")
+                                        .ifBlank { "Waiting for GitHub Actions logs..." }
+                                    Text(snippet, color = EmeraldGreen, fontSize = 10.sp, fontFamily = FontFamily.Monospace, lineHeight = 14.sp)
+                                }
+                            }
+                            Spacer(Modifier.height(10.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(
+                                    onClick = { showInlineLogs = !showInlineLogs },
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text(if (showInlineLogs) "Hide Logs" else "Inline Logs", color = CyanBlue, fontSize = 11.sp, maxLines = 1)
+                                }
+                                if (st == "FAILURE") {
+                                    GradientButton(
+                                        text = "AI Auto-Fix",
+                                        icon = Icons.Default.AutoFixHigh,
+                                        accentStart = NeonOrangeGlow,
+                                        accentEnd = ElectricPurple,
+                                        onClick = { onNavigate("ai_fixer") },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                } else if (st == "SUCCESS") {
+                                    val firstApk = ui.activeArtifacts.firstOrNull { it.name.contains("apk", true) } ?: ui.activeArtifacts.firstOrNull()
+                                    GradientButton(
+                                        text = if (firstApk != null) "Download APK" else "Results / APK",
+                                        icon = Icons.Default.Download,
+                                        accentStart = EmeraldGreen,
+                                        accentEnd = CyanBlue,
+                                        onClick = {
+                                            if (firstApk != null) vm.downloadVerifiedArtifact(firstApk)
+                                            onNavigate("build_results")
+                                        },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                } else {
+                                    GradientButton(
+                                        text = "Refresh",
+                                        icon = Icons.Default.Refresh,
+                                        accentStart = NeonOrange,
+                                        accentEnd = CyanBlue,
+                                        onClick = { vm.refreshActiveBuild() },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
                             }
                         }
                     }
@@ -597,6 +721,59 @@ fun BuildApkScreen(vm: MainViewModel, onBack: () -> Unit, onNavigate: (String) -
                         }
                         OutlinedButton(onClick = { onNavigate("build_config") }, modifier = Modifier.weight(1f)) {
                             Text("Config", color = NeonOrangeGlow)
+                        }
+                    }
+                }
+
+                // Inline Build History & Previous Builds Card (single-page dashboard)
+                if (builds.isNotEmpty()) {
+                    item {
+                        NeonSpectrumCard(
+                            startColor = NeonOrange,
+                            endColor = ElectricPurple,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("Recent Builds (${builds.size})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                Text(
+                                    "View All →",
+                                    color = NeonOrangeGlow,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.clickable { onNavigate("build_history") }
+                                )
+                            }
+                            Spacer(Modifier.height(8.dp))
+                            builds.take(4).forEach { hist ->
+                                val hc = when (hist.status.uppercase()) {
+                                    "SUCCESS" -> EmeraldGreen
+                                    "FAILURE" -> CrimsonError
+                                    "CANCELLED" -> AmberWarning
+                                    else -> CyanBlue
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 4.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(CardDark.copy(alpha = 0.85f))
+                                        .border(1.dp, BorderSubtle, RoundedCornerShape(10.dp))
+                                        .clickable { onNavigate("build_history") }
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(hist.projectName.ifBlank { hist.githubRepo }, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text("${hist.buildType} • ${hist.githubBranch} • #${hist.githubRunId}", fontSize = 10.sp, color = TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                    StatusBadge(hist.status.uppercase(), hc)
+                                }
+                            }
                         }
                     }
                 }

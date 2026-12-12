@@ -149,6 +149,9 @@ class ProjectImportEngine(private val context: Context) {
             }
 
             var isGradle = false
+            var hasSettingsGradle = false
+            var hasManifest = false
+            var hasGradlew = false
             var isHtml = ext == "html" || ext == "htm"
             var detectedPackage = "com.smfta.${fileName.substringBeforeLast('.').lowercase().replace(Regex("[^a-z0-9]"), "")}"
             var summary = ""
@@ -160,6 +163,7 @@ class ProjectImportEngine(private val context: Context) {
                 val canonicalPrefix = canonicalRoot + File.separator
                 var entryCount = 0
                 var expandedBytes = 0L
+                val gradlePkgRegex = Regex("""(?:namespace|applicationId)\s*=\s*["']([a-zA-Z0-9_.]+)["']""")
                 ZipInputStream(destFile.inputStream()).use { zis ->
                     var entry = zis.nextEntry
                     while (entry != null) {
@@ -193,10 +197,26 @@ class ProjectImportEngine(private val context: Context) {
                                 }
                             }
                             val lower = normalizedName.lowercase()
-                            if (lower.endsWith("build.gradle") || lower.endsWith("build.gradle.kts")) {
+                            val fileBase = lower.substringAfterLast('/')
+                            if (fileBase == "build.gradle" || fileBase == "build.gradle.kts") {
                                 isGradle = true
+                                runCatching {
+                                    val text = out.readText()
+                                    gradlePkgRegex.find(text)?.groupValues?.getOrNull(1)?.let { pkg ->
+                                        if (pkg.isNotBlank()) detectedPackage = pkg
+                                    }
+                                }
                             }
-                            if (lower.endsWith("index.html") || lower.endsWith(".html")) {
+                            if (fileBase == "settings.gradle" || fileBase == "settings.gradle.kts") {
+                                hasSettingsGradle = true
+                            }
+                            if (fileBase == "androidmanifest.xml") {
+                                hasManifest = true
+                            }
+                            if (fileBase == "gradlew") {
+                                hasGradlew = true
+                            }
+                            if (fileBase == "index.html" || lower.endsWith(".html")) {
                                 isHtml = true
                             }
                         }
@@ -206,9 +226,17 @@ class ProjectImportEngine(private val context: Context) {
                 }
                 resolvedLocalPath = resolveProjectRoot(extractedDir).absolutePath
                 summary = when {
-                    isGradle -> "Detected Android Gradle project."
-                    isHtml -> "Detected HTML web project."
-                    else -> "Extracted ZIP archive (no Gradle or index.html detected at root)."
+                    isGradle && hasManifest && hasSettingsGradle ->
+                        "Valid Android Gradle project detected ($detectedPackage)" + if (hasGradlew) " • gradlew present" else " • gradlew missing (will bootstrap in CI)"
+                    isGradle -> {
+                        val missing = buildList {
+                            if (!hasSettingsGradle) add("settings.gradle(.kts)")
+                            if (!hasManifest) add("AndroidManifest.xml")
+                        }
+                        "Partial Gradle project detected. Missing: ${missing.joinToString(", ")}."
+                    }
+                    isHtml -> "Detected HTML web project (use Website/HTML to APK wrapper to build)."
+                    else -> "No Android project found in ZIP. Missing build.gradle(.kts), settings.gradle(.kts), and AndroidManifest.xml."
                 }
             } else if (ext == "apk" || ext == "aab") {
                 summary = "Binary ${ext.uppercase()} package imported for inspection/tools. Note: APK/AAB files are compiled packages, not recoverable source projects."
