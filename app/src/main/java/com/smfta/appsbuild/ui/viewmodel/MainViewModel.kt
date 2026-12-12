@@ -430,12 +430,56 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (apkArt != null) {
                     _ui.update {
                         it.copy(
-                            isBusy = false,
+                            isBusy = true,
                             activeArtifacts = arts,
-                            statusMessage = "Latest APK ready from $targetRepo (Run #${run.id}): ${apkArt.name}. Downloading…"
+                            statusMessage = "Downloading ${apkArt.name} from $targetRepo (Run #${run.id})…"
                         )
                     }
-                    downloadVerifiedArtifact(apkArt)
+                    runCatching {
+                        val tempJob = BuildJobDto(
+                            id = "gh_${run.id}",
+                            project_id = "gh_update",
+                            project_name = "SMFTA Apps Build",
+                            build_type = "debug_apk",
+                            github_repo = targetRepo,
+                            github_branch = _ui.value.selectedBranch.ifBlank { "main" },
+                            github_run_id = run.id,
+                            status = "SUCCESS"
+                        )
+                        val file = withContext(Dispatchers.IO) { downloadAndExtractArtifact(tempJob, apkArt) }
+                        val hash = withContext(Dispatchers.IO) { sha256(file) }
+                        val report = withContext(Dispatchers.IO) { inspectorEngine.inspectApk(file) }
+                        val verified = file.extension.equals("apk", true) && report.isSigned && report.packageName != "unknown"
+                        db.artifactDao().upsert(
+                            ArtifactEntity(
+                                id = apkArt.id,
+                                buildId = apkArt.build_id,
+                                name = file.name,
+                                artifactType = file.extension,
+                                downloadUrl = apkArt.download_url,
+                                localPath = file.absolutePath,
+                                sizeBytes = file.length(),
+                                verified = verified,
+                                sha256 = hash,
+                                signingStatus = if (report.isSigned) "SIGNED" else "UNSIGNED"
+                            )
+                        )
+                        Triple(file, verified, report)
+                    }.onSuccess { (file, verified, report) ->
+                        _ui.update {
+                            it.copy(
+                                isBusy = false,
+                                downloadedApkFile = file,
+                                statusMessage = if (verified)
+                                    "Update ready: ${file.name} (${report.versionName.ifBlank { "latest" }}). Opening installer…"
+                                else
+                                    "Downloaded ${file.name}, but APK signature could not be verified."
+                            )
+                        }
+                        if (verified) installDownloadedApk(file)
+                    }.onFailure { e ->
+                        _ui.update { it.copy(isBusy = false, errorMessage = "Update download failed: ${githubError(e)}", statusMessage = "") }
+                    }
                 } else {
                     _ui.update {
                         it.copy(

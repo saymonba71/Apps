@@ -495,19 +495,12 @@ fun BuildApkScreen(vm: MainViewModel, onBack: () -> Unit, onNavigate: (String) -
                             "CANCELLED" -> AmberWarning
                             else -> CyanBlue
                         }
-                        val progressPct = when (st) {
-                            "SUCCESS" -> 100
-                            "FAILURE", "CANCELLED" -> 55
-                            "IN_PROGRESS" -> 67
-                            "QUEUED" -> 22
-                            else -> 10
-                        }
                         val stageText = when (st) {
                             "SUCCESS" -> "Build Verified • Ready to Download"
                             "FAILURE" -> "Build Failed • Review Error or Auto-Fix"
                             "CANCELLED" -> "Build Cancelled"
-                            "IN_PROGRESS" -> "Compiling Android Package in GitHub Actions..."
-                            "QUEUED" -> "Queued for Cloud Runner..."
+                            "IN_PROGRESS" -> "Compiling on GitHub Actions…"
+                            "QUEUED" -> "Queued for Cloud Runner…"
                             else -> st
                         }
                         val lastErrLine = remember(ui.activeBuildLogs, st) {
@@ -534,22 +527,32 @@ fun BuildApkScreen(vm: MainViewModel, onBack: () -> Unit, onNavigate: (String) -
                             Spacer(Modifier.height(10.dp))
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                 Text(stageText, fontSize = 11.sp, color = statusColor, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                                Text("$progressPct%", fontSize = 12.sp, color = NeonGold, fontWeight = FontWeight.ExtraBold)
+                                Text(
+                                    when (st) {
+                                        "SUCCESS" -> "100%"
+                                        "FAILURE" -> "FAILED"
+                                        "CANCELLED" -> "STOPPED"
+                                        else -> "LIVE"
+                                    },
+                                    fontSize = 11.sp,
+                                    color = if (st == "FAILURE") CrimsonError else NeonGold,
+                                    fontWeight = FontWeight.ExtraBold
+                                )
                             }
                             Spacer(Modifier.height(6.dp))
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(8.dp)
-                                    .clip(CircleShape)
-                                    .background(Color(0xFF1A1D2B))
-                            ) {
+                            if (st in setOf("IN_PROGRESS", "QUEUED")) {
+                                LinearProgressIndicator(
+                                    modifier = Modifier.fillMaxWidth().height(8.dp).clip(CircleShape),
+                                    color = NeonOrangeGlow,
+                                    trackColor = Color(0xFF1A1D2B)
+                                )
+                            } else {
                                 Box(
                                     modifier = Modifier
-                                        .fillMaxWidth(progressPct / 100f)
-                                        .fillMaxHeight()
+                                        .fillMaxWidth()
+                                        .height(8.dp)
                                         .clip(CircleShape)
-                                        .background(Brush.horizontalGradient(listOf(NeonGold, NeonOrange, statusColor)))
+                                        .background(if (st == "SUCCESS") EmeraldGreen else if (st == "FAILURE") CrimsonError else AmberWarning)
                                 )
                             }
                             if (lastErrLine.isNotBlank()) {
@@ -872,12 +875,14 @@ fun LiveBuildLogsScreen(vm: MainViewModel, onBack: () -> Unit, onNavigate: (Stri
         "IN_PROGRESS", "QUEUED" -> NeonOrangeGlow
         else -> CyanBlue
     }
-    val progressFloat = when (status) {
-        "SUCCESS" -> 1f
-        "FAILURE", "CANCELLED" -> 0.55f
-        "IN_PROGRESS" -> 0.67f
-        "QUEUED" -> 0.22f
-        else -> 0.08f
+    val isRunning = status in setOf("IN_PROGRESS", "QUEUED")
+    val progressLabel = when (status) {
+        "SUCCESS" -> "100%"
+        "FAILURE" -> "FAILED"
+        "CANCELLED" -> "STOPPED"
+        "IN_PROGRESS" -> "LIVE"
+        "QUEUED" -> "QUEUED"
+        else -> "IDLE"
     }
 
     val elapsedText = remember(bld?.started_at, bld?.completed_at, status) {
@@ -959,22 +964,29 @@ fun LiveBuildLogsScreen(vm: MainViewModel, onBack: () -> Unit, onNavigate: (Stri
                         Spacer(Modifier.height(14.dp))
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             Text("Build Progress", fontSize = 13.sp, color = TextPrimary, fontWeight = FontWeight.Medium)
-                            Text("${(progressFloat * 100).toInt()}%", fontSize = 16.sp, color = NeonGold, fontWeight = FontWeight.ExtraBold)
+                            Text(progressLabel, fontSize = 15.sp, color = if (status == "FAILURE") CrimsonError else NeonGold, fontWeight = FontWeight.ExtraBold)
                         }
                         Spacer(Modifier.height(6.dp))
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(10.dp)
-                                .clip(CircleShape)
-                                .background(Color(0xFF1A1D2B))
-                        ) {
+                        if (isRunning) {
+                            LinearProgressIndicator(
+                                modifier = Modifier.fillMaxWidth().height(10.dp).clip(CircleShape),
+                                color = NeonOrangeGlow,
+                                trackColor = Color(0xFF1A1D2B)
+                            )
+                        } else {
                             Box(
                                 modifier = Modifier
-                                    .fillMaxWidth(progressFloat)
-                                    .fillMaxHeight()
+                                    .fillMaxWidth()
+                                    .height(10.dp)
                                     .clip(CircleShape)
-                                    .background(Brush.horizontalGradient(listOf(NeonGold, NeonOrange, NeonMagenta, ElectricPurple)))
+                                    .background(
+                                        when (status) {
+                                            "SUCCESS" -> Brush.horizontalGradient(listOf(EmeraldGreen, CyanBlue))
+                                            "FAILURE" -> Brush.horizontalGradient(listOf(CrimsonError, NeonOrange))
+                                            "CANCELLED" -> Brush.horizontalGradient(listOf(AmberWarning, NeonOrange))
+                                            else -> Brush.horizontalGradient(listOf(Color(0xFF1A1D2B), Color(0xFF1A1D2B)))
+                                        }
+                                    )
                             )
                         }
                         Spacer(Modifier.height(14.dp))
