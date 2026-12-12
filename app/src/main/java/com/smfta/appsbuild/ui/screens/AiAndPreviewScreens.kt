@@ -920,16 +920,41 @@ private fun FooterMetaItem(icon: androidx.compose.ui.graphics.vector.ImageVector
 fun AiProviderSettingsScreen(vm: MainViewModel, onBack: () -> Unit) {
     val settings by vm.settings.collectAsState()
     val ui by vm.ui.collectAsState()
-    var providerName by remember { mutableStateOf("Primary Gemini") }
-    var provider by remember(settings.aiProvider) { mutableStateOf(settings.aiProvider) }
+
+    val defaultModels = remember {
+        mapOf(
+            "gemini" to "gemini-2.5-flash",
+            "groq" to "llama-3.3-70b-versatile",
+            "openrouter" to "google/gemini-2.5-flash",
+            "openai" to "gpt-4.1-mini",
+            "custom" to ""
+        )
+    }
+    var provider by remember(settings.aiProvider) {
+        mutableStateOf(settings.aiProvider.ifBlank { "gemini" }.lowercase())
+    }
     var endpoint by remember(settings.aiEndpointUrl) { mutableStateOf(settings.aiEndpointUrl) }
-    var model by remember(settings.aiModelName) { mutableStateOf(settings.aiModelName) }
+    var model by remember(settings.aiModelName, provider) {
+        mutableStateOf(
+            settings.aiModelName.takeIf { it.isNotBlank() && provider == settings.aiProvider.lowercase() }
+                ?: defaultModels[provider]
+                ?: "gemini-2.5-flash"
+        )
+    }
     var apiKey by remember { mutableStateOf("") }
     LaunchedEffect(Unit) { vm.loadAiProviders() }
 
+    val autoProfileName = when (provider) {
+        "gemini" -> "Gemini (${model.ifBlank { "gemini-2.5-flash" }})"
+        "groq" -> "Groq (${model.ifBlank { "llama-3.3-70b-versatile" }})"
+        "openrouter" -> "OpenRouter"
+        "openai" -> "OpenAI"
+        else -> "Custom Provider"
+    }
+
     NeonWaveBackdrop {
         Column(modifier = Modifier.fillMaxSize()) {
-            SmftaTopBar("AI Provider Settings", "Multiple Direct Providers • Keys Encrypted Locally", onBack = onBack)
+            SmftaTopBar("AI Setup", "Pick provider & paste API key", onBack = onBack)
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
@@ -939,61 +964,84 @@ fun AiProviderSettingsScreen(vm: MainViewModel, onBack: () -> Unit) {
             ) {
                 item {
                     NeonSpectrumCard(startColor = NeonOrangeGlow, endColor = ElectricPurple, modifier = Modifier.fillMaxWidth()) {
-                        Text("Add AI Provider", style = MaterialTheme.typography.titleMedium, color = NeonOrangeGlow)
-                        Spacer(Modifier.height(8.dp))
-                        OutlinedTextField(
-                            value = providerName,
-                            onValueChange = { providerName = it },
-                            label = { Text("Provider Profile Name") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        val defaultModels = mapOf(
-                            "gemini" to "gemini-2.5-flash",
-                            "groq" to "llama-3.3-70b-versatile",
-                            "openrouter" to "openai/gpt-4o-mini",
-                            "openai" to "gpt-4o-mini",
-                            "custom" to model.ifBlank { "gpt-4o-mini" }
-                        )
+                        Text("Quick Connect AI", style = MaterialTheme.typography.titleMedium, color = NeonOrangeGlow, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.height(10.dp))
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            items(listOf("gemini", "groq", "openrouter", "openai", "custom")) { p ->
+                            items(listOf("gemini" to "Gemini", "groq" to "Groq", "openrouter" to "OpenRouter", "openai" to "OpenAI", "custom" to "Custom")) { (p, label) ->
                                 FilterChip(
                                     selected = provider == p,
                                     onClick = {
                                         provider = p
-                                        if (p != "custom") endpoint = ""
-                                        if (model.isBlank() || model in defaultModels.values) {
-                                            model = defaultModels[p] ?: model
-                                        }
-                                        if (providerName.startsWith("Primary ")) {
-                                            providerName = "Primary ${p.replaceFirstChar { it.uppercase() }}"
+                                        if (p != "custom") {
+                                            endpoint = ""
+                                            model = defaultModels[p] ?: ""
                                         }
                                     },
-                                    label = { Text(p) }
+                                    label = { Text(label, fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
                                 )
                             }
                         }
-                        Spacer(Modifier.height(8.dp))
-                        OutlinedTextField(
-                            value = endpoint,
-                            onValueChange = { endpoint = it },
-                            label = { Text("Base Endpoint URL (optional; HTTPS only)") },
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        OutlinedTextField(
-                            value = model,
-                            onValueChange = { model = it },
-                            label = { Text("Model Name") },
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Spacer(Modifier.height(8.dp))
+                        if (provider == "gemini") {
+                            Spacer(Modifier.height(8.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                listOf("gemini-2.5-flash" to "Flash (Fast)", "gemini-2.5-pro" to "Pro").forEach { (m, label) ->
+                                    FilterChip(
+                                        selected = model == m,
+                                        onClick = { model = m },
+                                        label = { Text(label, fontSize = 11.sp) }
+                                    )
+                                }
+                            }
+                        } else if (provider == "groq") {
+                            Spacer(Modifier.height(8.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                listOf("llama-3.3-70b-versatile" to "Llama 3.3 70B", "llama-3.1-8b-instant" to "Llama 3.1 8B Fast").forEach { (m, label) ->
+                                    FilterChip(
+                                        selected = model == m,
+                                        onClick = { model = m },
+                                        label = { Text(label, fontSize = 11.sp) }
+                                    )
+                                }
+                            }
+                        } else if (provider == "custom") {
+                            Spacer(Modifier.height(10.dp))
+                            OutlinedTextField(
+                                value = endpoint,
+                                onValueChange = { endpoint = it },
+                                label = { Text("HTTPS Endpoint URL") },
+                                placeholder = { Text("https://api.example.com/v1") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            OutlinedTextField(
+                                value = model,
+                                onValueChange = { model = it },
+                                label = { Text("Model Name") },
+                                placeholder = { Text("e.g. gpt-4o-mini") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+
+                        if (provider != "custom") {
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                "Active Model: ${model.ifBlank { defaultModels[provider].orEmpty() }}",
+                                fontSize = 11.sp,
+                                color = EmeraldGreen,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+
+                        Spacer(Modifier.height(10.dp))
                         OutlinedTextField(
                             value = apiKey,
                             onValueChange = { apiKey = it },
-                            label = { Text("API Key (stored encrypted on device)") },
+                            label = { Text("Paste API Key") },
+                            placeholder = { Text(if (provider == "gemini") "AIza..." else "sk-...") },
                             visualTransformation = PasswordVisualTransformation(),
+                            singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
                         if (ui.aiTestMessage.isNotBlank()) {
@@ -1005,55 +1053,61 @@ fun AiProviderSettingsScreen(vm: MainViewModel, onBack: () -> Unit) {
                             Text(ui.errorMessage, color = CrimsonError, fontSize = 12.sp)
                         }
                         Spacer(Modifier.height(12.dp))
+                        val canSave = !ui.isBusy &&
+                            apiKey.isNotBlank() &&
+                            model.isNotBlank() &&
+                            (provider != "custom" || endpoint.startsWith("https://", true))
                         GradientButton(
-                            text = if (ui.isBusy) "Saving & Testing…" else "Save Provider & Test Connection",
+                            text = if (ui.isBusy) "Saving & Testing…" else "Save & Activate",
                             icon = Icons.Default.CloudDone,
-                            enabled = !ui.isBusy && providerName.isNotBlank() && apiKey.isNotBlank() && model.isNotBlank(),
+                            enabled = canSave,
                             accentStart = NeonOrangeGlow,
                             accentEnd = ElectricPurple,
-                            onClick = { vm.saveAndTestAi(providerName, provider, endpoint, model, apiKey); apiKey = "" },
+                            onClick = {
+                                vm.saveAndTestAi(autoProfileName, provider, endpoint.trim(), model.trim(), apiKey.trim())
+                                apiKey = ""
+                            },
                             modifier = Modifier.fillMaxWidth()
                         )
                     }
                 }
-                item { Text("Saved Provider Profiles", style = MaterialTheme.typography.titleMedium, color = TextPrimary) }
-                if (ui.aiProviders.isEmpty()) {
-                    item { Text("No provider profiles saved yet.", color = TextSecondary, fontSize = 12.sp) }
-                }
-                items(ui.aiProviders) { profile ->
-                    NeonSpectrumCard(
-                        startColor = if (settings.aiProviderId == profile.id) EmeraldGreen else CyanBlue,
-                        endColor = ElectricPurple,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(profile.name, style = MaterialTheme.typography.titleMedium)
-                                Text("${profile.provider_type} • ${profile.model_name}", color = TextSecondary, fontSize = 12.sp)
+                if (ui.aiProviders.isNotEmpty()) {
+                    item { Text("Saved Providers", style = MaterialTheme.typography.titleMedium, color = TextPrimary) }
+                    items(ui.aiProviders) { profile ->
+                        NeonSpectrumCard(
+                            startColor = if (settings.aiProviderId == profile.id) EmeraldGreen else CyanBlue,
+                            endColor = ElectricPurple,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(profile.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text("${profile.provider_type.uppercase()} • ${profile.model_name}", color = TextSecondary, fontSize = 11.sp)
+                                }
+                                StatusBadge(
+                                    if (profile.enabled) (if (settings.aiProviderId == profile.id) "ACTIVE" else "READY") else "KEY MISSING",
+                                    if (profile.enabled) EmeraldGreen else AmberWarning
+                                )
                             }
-                            StatusBadge(
-                                if (profile.enabled) (if (settings.aiProviderId == profile.id) "Active" else "Ready") else "Key Missing",
-                                if (profile.enabled) EmeraldGreen else AmberWarning
-                            )
-                        }
-                        Spacer(Modifier.height(10.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                            OutlinedButton(
-                                onClick = { vm.setActiveAiProvider(profile.id) },
-                                enabled = profile.enabled,
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Text(if (settings.aiProviderId == profile.id) "Active" else "Activate")
-                            }
-                            OutlinedButton(
-                                onClick = { vm.testAiProviderById(profile.id) },
-                                enabled = profile.enabled && !ui.isBusy,
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Text("Test")
-                            }
-                            IconButton(onClick = { vm.deleteAiProvider(profile.id) }) {
-                                Icon(Icons.Default.Delete, contentDescription = "Delete provider", tint = CrimsonError)
+                            Spacer(Modifier.height(8.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                                OutlinedButton(
+                                    onClick = { vm.setActiveAiProvider(profile.id) },
+                                    enabled = profile.enabled,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text(if (settings.aiProviderId == profile.id) "Active" else "Use")
+                                }
+                                OutlinedButton(
+                                    onClick = { vm.testAiProviderById(profile.id) },
+                                    enabled = profile.enabled && !ui.isBusy,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("Test")
+                                }
+                                IconButton(onClick = { vm.deleteAiProvider(profile.id) }) {
+                                    Icon(Icons.Default.Delete, contentDescription = "Delete provider", tint = CrimsonError)
+                                }
                             }
                         }
                     }

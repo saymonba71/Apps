@@ -38,12 +38,17 @@ class AiProviderClient(
         val url: String
         val body: JSONObject
         val request = Request.Builder()
+        val cleanEndpoint = config.endpoint.trim().trimEnd('/')
+        val isGemini = provider.contains("gemini") || cleanEndpoint.contains("generativelanguage.googleapis.com", ignoreCase = true)
         when {
-            provider.contains("gemini") -> {
-                val base = config.endpoint.ifBlank { "https://generativelanguage.googleapis.com/v1beta" }.trimEnd('/')
-                val endpoint = "$base/models/${config.model}:generateContent".toHttpUrlOrNull()
-                    ?: error("Invalid AI endpoint URL: $base")
-                url = endpoint.newBuilder().addQueryParameter("key", config.apiKey).build().toString()
+            isGemini -> {
+                val base = cleanEndpoint.ifBlank { "https://generativelanguage.googleapis.com/v1beta" }
+                val endpoint = if (base.contains(":generateContent", true)) {
+                    base.toHttpUrlOrNull()
+                } else {
+                    "$base/models/${config.model.trim()}:generateContent".toHttpUrlOrNull()
+                } ?: error("Invalid Gemini endpoint URL: $base")
+                url = endpoint.newBuilder().addQueryParameter("key", config.apiKey.trim()).build().toString()
                 val genConfig = JSONObject().put("temperature", 0.2).put("maxOutputTokens", 8192)
                 if (expectJson) genConfig.put("responseMimeType", "application/json")
                 body = JSONObject().put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", system))))
@@ -52,21 +57,26 @@ class AiProviderClient(
                 request.header("x-goog-api-client", "smfta-apps-build")
             }
             else -> {
-                val base = config.endpoint.ifBlank {
+                val base = cleanEndpoint.ifBlank {
                     when {
                         provider.contains("groq") -> "https://api.groq.com/openai/v1"
                         provider.contains("openrouter") -> "https://openrouter.ai/api/v1"
                         else -> "https://api.openai.com/v1"
                     }
-                }.trimEnd('/')
-                url = if (base.endsWith("/chat/completions", ignoreCase = true)) base else "$base/chat/completions"
+                }
+                url = when {
+                    base.endsWith("/chat/completions", ignoreCase = true) -> base
+                    base.endsWith("/v1", ignoreCase = true) || base.endsWith("/openai/v1", ignoreCase = true) -> "$base/chat/completions"
+                    provider == "custom" -> "$base/chat/completions"
+                    else -> "$base/chat/completions"
+                }
                 body = JSONObject()
-                    .put("model", config.model)
+                    .put("model", config.model.trim())
                     .put("temperature", 0.2)
                     .put("messages", JSONArray()
                         .put(JSONObject().put("role", "system").put("content", system))
                         .put(JSONObject().put("role", "user").put("content", prompt)))
-                request.header("Authorization", "Bearer ${config.apiKey}")
+                request.header("Authorization", "Bearer ${config.apiKey.trim()}")
                 if (provider.contains("openrouter")) {
                     request.header("HTTP-Referer", "https://smfta-apps-build.local")
                     request.header("X-Title", "SMFTA Apps Build")
@@ -77,11 +87,17 @@ class AiProviderClient(
         response.use { res ->
             val raw = res.body?.string().orEmpty()
             if (!res.isSuccessful) {
-                val message = runCatching { JSONObject(raw).optJSONObject("error")?.optString("message") }.getOrNull()
-                throw IllegalStateException("${res.code} ${res.message}: ${message?.takeIf { it.isNotBlank() } ?: raw.take(700)}")
+                val message = runCatching {
+                    val obj = JSONObject(raw)
+                    obj.optJSONObject("error")?.optString("message")
+                        ?.takeIf { it.isNotBlank() }
+                        ?: obj.optString("error").takeIf { it.isNotBlank() }
+                        ?: obj.optString("message").takeIf { it.isNotBlank() }
+                }.getOrNull()
+                throw IllegalStateException("${res.code} ${res.message}: ${message ?: raw.take(400)}")
             }
             val json = JSONObject(raw)
-            return if (provider.contains("gemini")) {
+            return if (isGemini) {
                 val parts = json.optJSONArray("candidates")?.optJSONObject(0)?.optJSONObject("content")?.optJSONArray("parts")
                     ?: error("Provider returned no text content.")
                 val text = (0 until parts.length())
