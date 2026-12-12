@@ -651,14 +651,15 @@ fun SettingsScreen(vm: MainViewModel, onBack: () -> Unit, onNavigate: (String) -
                     }
                 }
 
-                // Bottom Gradient Action Button
+                // Bottom Gradient Action Button: Real GitHub APK Update Checker
                 item {
                     GradientButton(
-                        text = "Run System Diagnostics",
-                        icon = Icons.Default.Sync,
+                        text = if (ui.isBusy) "Checking GitHub for APK…" else "Check for App Updates (GitHub)",
+                        icon = Icons.Default.SystemUpdate,
+                        enabled = !ui.isBusy,
                         accentStart = NeonOrangeGlow,
                         accentEnd = ElectricPurple,
-                        onClick = { onNavigate("system_diagnostics") },
+                        onClick = { vm.checkForAppUpdates() },
                         modifier = Modifier.fillMaxWidth()
                     )
                 }

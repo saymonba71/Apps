@@ -345,16 +345,108 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setupWorkflowAndTriggerBuild(onTriggered: () -> Unit) {
         viewModelScope.launch {
             val state = _ui.value
-            val repo = state.selectedRepo?.full_name ?: state.selectedProject?.githubRepo.orEmpty()
-            if (repo.isBlank()) { _ui.update { it.copy(errorMessage = "Select a GitHub repository first.") }; return@launch }
-            if (state.errorMessage.isNotBlank()) return@launch
-            _ui.update { it.copy(isBusy = true, errorMessage = "", statusMessage = "Dispatching real GitHub Actions workflow…") }
-            runCatching { withContext(Dispatchers.IO) { dispatchBuild(repo, state.selectedBranch, state.buildType, state.buildAppName, state.buildPackageName, state.buildVersionName, state.buildVersionCode) } }
+            val autoRepo = state.selectedRepo?.full_name
+                ?: state.selectedProject?.githubRepo?.takeIf { it.isNotBlank() }
+                ?: if (state.githubConnected) state.repos.firstOrNull()?.full_name.orEmpty() else ""
+            if (autoRepo.isBlank()) {
+                _ui.update {
+                    it.copy(
+                        errorMessage = if (state.githubConnected)
+                            "No GitHub repository found yet. Tap Target Repository to refresh or create one."
+                        else
+                            "Connect GitHub first (cloud APK & SDK compilation runs via GitHub Actions)."
+                    )
+                }
+                return@launch
+            }
+            if (state.selectedRepo == null) {
+                state.repos.firstOrNull { it.full_name == autoRepo }?.let { picked ->
+                    _ui.update { it.copy(selectedRepo = picked, selectedBranch = picked.default_branch) }
+                }
+            }
+            val branch = _ui.value.selectedBranch.ifBlank { "main" }
+            _ui.update { it.copy(isBusy = true, errorMessage = "", statusMessage = "Checking SDK workflow & dispatching cloud build on $autoRepo…") }
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    dispatchBuild(autoRepo, branch, state.buildType, state.buildAppName, state.buildPackageName, state.buildVersionName, state.buildVersionCode)
+                }
+            }
                 .onSuccess { job ->
                     db.buildDao().upsert(job.toBuildEntity())
-                    _ui.update { it.copy(isBusy = false, activeBuild = job, activeBuildLogs = "", activeArtifacts = emptyList(), statusMessage = "GitHub Actions run #${job.github_run_id} created. Build status will be polled from GitHub.") }
-                    startBuildPolling(); onTriggered()
+                    _ui.update {
+                        it.copy(
+                            isBusy = false,
+                            activeBuild = job,
+                            activeBuildLogs = "",
+                            activeArtifacts = emptyList(),
+                            statusMessage = "GitHub Actions run #${job.github_run_id} started on $autoRepo. Live progress & APK artifacts will update automatically."
+                        )
+                    }
+                    startBuildPolling()
+                    onTriggered()
                 }.onFailure { e -> _ui.update { it.copy(isBusy = false, errorMessage = githubError(e), statusMessage = "") } }
+        }
+    }
+
+    /** Checks the connected GitHub repository (or saymonba71/Apps) for the latest completed APK build artifact. */
+    fun checkForAppUpdates() {
+        viewModelScope.launch {
+            _ui.update { it.copy(isBusy = true, errorMessage = "", statusMessage = "Checking GitHub Actions for the latest APK update…") }
+            runCatching {
+                val token = githubToken()
+                val targetRepo = _ui.value.selectedRepo?.full_name
+                    ?: _ui.value.repos.firstOrNull { it.full_name.equals("saymonba71/Apps", ignoreCase = true) }?.full_name
+                    ?: _ui.value.repos.firstOrNull()?.full_name
+                    ?: "saymonba71/Apps"
+                val (owner, repo) = repoParts(targetRepo)
+                val bearer = auth(token)
+                withContext(Dispatchers.IO) {
+                    val workflows = github.workflows(bearer, owner, repo).workflows
+                    val wf = workflows.firstOrNull { it.path.endsWith("build-apk.yml") }
+                        ?: workflows.firstOrNull { it.path.endsWith(BUILD_WORKFLOW_FILE) }
+                        ?: workflows.firstOrNull()
+                        ?: error("No GitHub Actions workflow found in $targetRepo.")
+                    val runs = github.runs(bearer, owner, repo, wf.id.toString()).workflowRuns
+                    val latestSuccess = runs.firstOrNull { it.conclusion.equals("success", true) }
+                        ?: error("No successful GitHub Actions APK build found in $targetRepo yet.")
+                    val arts = github.artifacts(bearer, owner, repo, latestSuccess.id).artifacts.filterNot { it.expired }
+                    val dtoArts = arts.map { remote ->
+                        ArtifactDto(
+                            remote.id.toString(),
+                            "gh_${latestSuccess.id}",
+                            remote.name,
+                            if (remote.name.contains("aab", true)) "aab" else "apk",
+                            remote.archiveDownloadUrl,
+                            "",
+                            "UNVERIFIED",
+                            false,
+                            remote.size_in_bytes
+                        )
+                    }
+                    Triple(targetRepo, latestSuccess, dtoArts)
+                }
+            }.onSuccess { (targetRepo, run, arts) ->
+                val apkArt = arts.firstOrNull { it.name.contains("apk", true) } ?: arts.firstOrNull()
+                if (apkArt != null) {
+                    _ui.update {
+                        it.copy(
+                            isBusy = false,
+                            activeArtifacts = arts,
+                            statusMessage = "Latest APK ready from $targetRepo (Run #${run.id}): ${apkArt.name}. Downloading…"
+                        )
+                    }
+                    downloadVerifiedArtifact(apkArt)
+                } else {
+                    _ui.update {
+                        it.copy(
+                            isBusy = false,
+                            statusMessage = "Latest run #${run.id} on $targetRepo has no non-expired APK artifact."
+                        )
+                    }
+                }
+            }.onFailure { e ->
+                _ui.update { it.copy(isBusy = false, errorMessage = "Update check failed: ${githubError(e)}", statusMessage = "") }
+            }
         }
     }
 
