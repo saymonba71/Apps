@@ -217,11 +217,11 @@ fun SecurityCenterScreen(vm: MainViewModel, onBack: () -> Unit, onNavigate: (Str
         SmftaTopBar("Security Center", "APK Scanner, Signing & Privacy", onBack = onBack)
         LazyColumn(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             item {
-                NeonGlowCard(glowColor = EmeraldGreen, modifier = Modifier.fillMaxWidth()) {
-                    StatusBadge("FLAG_SECURE Active", EmeraldGreen)
+                NeonGlowCard(glowColor = CyanBlue, modifier = Modifier.fillMaxWidth()) {
+                    StatusBadge("Screenshots Allowed", CyanBlue)
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        "Standard Android screenshots, screen recording, and Recent Apps previews are blocked across all windows. Note: FLAG_SECURE cannot prevent external cameras, rooted capture, or privileged system capture.",
+                        "Standard Android screenshots and screen recording are enabled as requested. Stored tokens and API keys remain encrypted with Android Keystore AES-256-GCM.",
                         fontSize = 12.sp,
                         color = TextSecondary
                     )

@@ -484,7 +484,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val repoName = _ui.value.selectedRepo?.full_name ?: project?.githubRepo.orEmpty()
         val branch = _ui.value.selectedBranch
         if (project == null) { _ui.update { it.copy(errorMessage = "Generate or select a local Gradle project first.") }; return }
-        if (repoName.isBlank()) { _ui.update { it.copy(errorMessage = "Connect GitHub and select a repository first.") }; return }
+        if (repoName.isBlank()) {
+            val msg = if (_ui.value.githubConnected) "GitHub is active — tap Target Repository to choose a repo for this build."
+            else "Cloud APK compilation runs on GitHub Actions. Connect GitHub and select a repository first."
+            _ui.update { it.copy(errorMessage = msg) }; return
+        }
         viewModelScope.launch {
             _ui.update { it.copy(isBusy = true, errorMessage = "", statusMessage = "Preparing GitHub source commit…") }
             runCatching {
@@ -574,7 +578,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun installBuildWorkflow(onDone: () -> Unit = {}) {
         val repoName = _ui.value.selectedRepo?.full_name ?: _ui.value.selectedProject?.githubRepo.orEmpty()
         val branch = _ui.value.selectedBranch
-        if (repoName.isBlank()) { _ui.update { it.copy(errorMessage = "Connect GitHub and select a repository first.") }; return }
+        if (repoName.isBlank()) {
+            val msg = if (_ui.value.githubConnected) "GitHub is active — tap Target Repository to choose a repo first."
+            else "Cloud APK compilation runs on GitHub Actions. Connect GitHub and select a repository first."
+            _ui.update { it.copy(errorMessage = msg) }; return
+        }
         viewModelScope.launch {
             _ui.update { it.copy(isBusy = true, errorMessage = "", statusMessage = "Installing GitHub Actions build workflow…") }
             runCatching {
