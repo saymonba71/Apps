@@ -272,6 +272,19 @@ jobs:
             sha256sum "$f" | tee -a "$GITHUB_STEP_SUMMARY"
           done
           if [ "$found" -eq 0 ]; then
+            echo "Standard path $PATTERN returned 0 files; running fallback search..."
+            case "$BUILD_TYPE" in
+              release_aab) EXT="aab" ;;
+              *)           EXT="apk" ;;
+            esac
+            while IFS= read -r f; do
+              cp "$f" "$OUT"/
+              found=$((found + 1))
+              echo "Collected (fallback): $f"
+              sha256sum "$f" | tee -a "$GITHUB_STEP_SUMMARY"
+            done < <(find . -type f -name "*.${EXT}" -not -path "./.git/*" -not -path "*androidTest*" | head -20)
+          fi
+          if [ "$found" -eq 0 ]; then
             echo "::error::Gradle finished but produced no artifact matching $PATTERN"
             exit 1
           fi

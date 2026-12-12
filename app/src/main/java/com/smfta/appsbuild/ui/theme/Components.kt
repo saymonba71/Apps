@@ -94,11 +94,11 @@ fun SmftaBrandHeader(
             modifier = Modifier
                 .size(44.dp)
                 .clip(RoundedCornerShape(14.dp))
-                .background(Brush.linearGradient(listOf(Color(0xFF28180C), Color(0xFF150F20))))
-                .border(1.2.dp, Brush.linearGradient(listOf(NeonOrangeGlow, NeonOrange)), RoundedCornerShape(14.dp)),
+                .background(Brush.linearGradient(listOf(Color(0xFF0A1D2B), Color(0xFF150F20))))
+                .border(1.2.dp, Brush.linearGradient(listOf(CyanBlue, ElectricPurple)), RoundedCornerShape(14.dp)),
             contentAlignment = Alignment.Center
         ) {
-            Icon(Icons.Default.Build, contentDescription = null, tint = NeonOrangeGlow, modifier = Modifier.size(22.dp))
+            Icon(Icons.Default.Cloud, contentDescription = null, tint = CyanBlue, modifier = Modifier.size(22.dp))
         }
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
