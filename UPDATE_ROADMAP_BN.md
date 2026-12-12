@@ -19,6 +19,7 @@
 - Project Library-তে project name, package name ও source type দিয়ে search; no-project/no-match empty state।
 - Build History-তে project/repository/branch/build type search এবং All/Running/Success/Failure/Cancelled status filter।
 - APK/AAB Library-তে artifact search, Verified only filter এবং no-match empty state।
+- CI build চলাকালে debug signing-এর জন্য repository-তে অনুপস্থিত `debug.keystore`-এর ওপর নির্ভরতা সরানো হয়েছে; Android Gradle Plugin-এর standard generated debug keystore ব্যবহার হবে।
 
 ## এখন সবচেয়ে কাজে লাগবে
 

@@ -44,12 +44,6 @@ android {
     }
 
     signingConfigs {
-        create("debugConfig") {
-            storeFile = file("${rootDir}/debug.keystore")
-            storePassword = "android"
-            keyAlias = "androiddebugkey"
-            keyPassword = "android"
-        }
         create("release") {
             // A release keystore can come from (in order):
             //  1. keystore.properties  (local development, never committed)
@@ -76,7 +70,9 @@ android {
 
     buildTypes {
         debug {
-            signingConfig = signingConfigs.getByName("debugConfig")
+            // Leave the debug signing config unset so AGP uses its standard
+            // generated ~/.android/debug.keystore. Do not depend on a
+            // repository-local debug.keystore that may not exist in CI.
             isDebuggable = true
             applicationIdSuffix = ".debug"
             versionNameSuffix = "-debug"
