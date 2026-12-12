@@ -4,6 +4,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -103,17 +105,39 @@ fun ApkToolsScreen(vm: MainViewModel, onBack: () -> Unit, onNavigate: (String) -
 @Composable
 fun ProjectLibraryScreen(vm: MainViewModel, onBack: () -> Unit, onNavigate: (String) -> Unit) {
     val projects by vm.projects.collectAsState()
+    var query by remember { mutableStateOf("") }
+    val filteredProjects = remember(projects, query) {
+        val needle = query.trim()
+        if (needle.isEmpty()) projects else projects.filter {
+            it.name.contains(needle, ignoreCase = true) ||
+                it.packageName.contains(needle, ignoreCase = true) ||
+                it.sourceType.contains(needle, ignoreCase = true)
+        }
+    }
     var renameTargetId by remember { mutableStateOf<String?>(null) }
     var renameText by remember { mutableStateOf("") }
 
     Column(modifier = Modifier.fillMaxSize().background(GraphiteBlack)) {
-        SmftaTopBar("Project Library", "${projects.size} Projects", onBack = onBack) {
+        SmftaTopBar("Project Library", "${filteredProjects.size} of ${projects.size} Projects", onBack = onBack) {
             IconButton(onClick = { onNavigate("import_project") }) {
                 Icon(Icons.Default.Add, contentDescription = "Import", tint = NeonOrange)
             }
         }
-        LazyColumn(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            items(projects) { project ->
+        OutlinedTextField(
+            value = query,
+            onValueChange = { query = it },
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+            singleLine = true,
+            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+            placeholder = { Text("Search name, package, or source") },
+            label = { Text("Search projects") }
+        )
+        if (filteredProjects.isEmpty()) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text(if (projects.isEmpty()) "No projects yet. Import a project to get started." else "No projects match ‘$query’.", color = TextSecondary)
+            }
+        } else LazyColumn(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            items(filteredProjects) { project ->
                 GlassCard(
                     accentColor = NeonOrange,
                     onClick = {
@@ -165,10 +189,39 @@ fun ProjectLibraryScreen(vm: MainViewModel, onBack: () -> Unit, onNavigate: (Str
 @Composable
 fun ApkLibraryScreen(vm: MainViewModel, onBack: () -> Unit) {
     val artifacts by vm.artifacts.collectAsState()
+    var query by remember { mutableStateOf("") }
+    var verifiedOnly by remember { mutableStateOf(false) }
+    val filteredArtifacts = remember(artifacts, query, verifiedOnly) {
+        val needle = query.trim()
+        artifacts.filter { artifact ->
+            (!verifiedOnly || artifact.verified) && (needle.isEmpty() ||
+                artifact.name.contains(needle, ignoreCase = true) ||
+                artifact.artifactType.contains(needle, ignoreCase = true) ||
+                artifact.signingStatus.contains(needle, ignoreCase = true))
+        }
+    }
     Column(modifier = Modifier.fillMaxSize().background(GraphiteBlack)) {
         SmftaTopBar("APK / AAB Library", "${artifacts.count { it.verified }} Verified • ${artifacts.size} Total", onBack = onBack)
-        LazyColumn(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            items(artifacts) { art ->
+        OutlinedTextField(
+            value = query,
+            onValueChange = { query = it },
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+            singleLine = true,
+            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+            placeholder = { Text("Search artifacts") },
+            label = { Text("Search APK / AAB") }
+        )
+        Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+            FilterChip(selected = verifiedOnly, onClick = { verifiedOnly = !verifiedOnly }, label = { Text("Verified only") })
+            Spacer(Modifier.width(8.dp))
+            Text("${filteredArtifacts.size} shown", color = TextSecondary, fontSize = 12.sp)
+        }
+        if (filteredArtifacts.isEmpty()) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text(if (artifacts.isEmpty()) "No APK or AAB artifacts saved yet." else "No artifacts match these filters.", color = TextSecondary)
+            }
+        } else LazyColumn(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            items(filteredArtifacts) { art ->
                 GlassCard(accentColor = EmeraldGreen, modifier = Modifier.fillMaxWidth()) {
                     Text(art.name, style = MaterialTheme.typography.titleMedium)
                     Text("${art.artifactType.uppercase()} • ${art.sizeBytes / 1024} KB", style = MaterialTheme.typography.bodyMedium)
@@ -184,13 +237,46 @@ fun ApkLibraryScreen(vm: MainViewModel, onBack: () -> Unit) {
 @Composable
 fun BuildHistoryScreen(vm: MainViewModel, onBack: () -> Unit, onNavigate: (String) -> Unit) {
     val builds by vm.builds.collectAsState()
+    var query by remember { mutableStateOf("") }
+    var selectedStatus by remember { mutableStateOf("ALL") }
+    val statuses = listOf("ALL", "RUNNING", "SUCCESS", "FAILURE", "CANCELLED")
+    val filteredBuilds = remember(builds, query, selectedStatus) {
+        val needle = query.trim()
+        val activeStatuses = setOf("QUEUED", "IN_PROGRESS", "REQUESTED", "WAITING", "PENDING", "RUNNING")
+        builds.filter { build ->
+            (selectedStatus == "ALL" || build.status.equals(selectedStatus, ignoreCase = true) ||
+                (selectedStatus == "RUNNING" && build.status.uppercase() in activeStatuses)) &&
+                (needle.isEmpty() || build.projectName.contains(needle, ignoreCase = true) ||
+                    build.githubRepo.contains(needle, ignoreCase = true) ||
+                    build.githubBranch.contains(needle, ignoreCase = true) ||
+                    build.buildType.contains(needle, ignoreCase = true))
+        }
+    }
     LaunchedEffect(Unit) { vm.refreshBuildHistory() }
     Column(modifier = Modifier.fillMaxSize().background(GraphiteBlack)) {
-        SmftaTopBar("Build History", "${builds.size} Builds Recorded", onBack = onBack) {
+        SmftaTopBar("Build History", "${filteredBuilds.size} of ${builds.size} Builds", onBack = onBack) {
             IconButton(onClick = { vm.refreshBuildHistory() }) { Icon(Icons.Default.Refresh, contentDescription = "Refresh", tint = NeonOrange) }
         }
-        LazyColumn(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            items(builds) { b ->
+        OutlinedTextField(
+            value = query,
+            onValueChange = { query = it },
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+            singleLine = true,
+            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+            placeholder = { Text("Search project, repo, branch, or build type") },
+            label = { Text("Search build history") }
+        )
+        Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            statuses.forEach { status ->
+                FilterChip(selected = selectedStatus == status, onClick = { selectedStatus = status }, label = { Text(status) })
+            }
+        }
+        if (filteredBuilds.isEmpty()) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text(if (builds.isEmpty()) "No builds recorded yet." else "No builds match these filters.", color = TextSecondary)
+            }
+        } else LazyColumn(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            items(filteredBuilds) { b ->
                 val color = when (b.status.uppercase()) {
                     "SUCCESS" -> EmeraldGreen
                     "FAILURE", "CANCELLED" -> CrimsonError
