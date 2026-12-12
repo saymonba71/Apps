@@ -44,12 +44,9 @@ android {
     }
 
     signingConfigs {
-        create("debugConfig") {
-            storeFile = file("${rootDir}/debug.keystore")
-            storePassword = "android"
-            keyAlias = "androiddebugkey"
-            keyPassword = "android"
-        }
+        // The debug build uses the default debug signing config (auto-created in
+        // ~/.android/debug.keystore). A custom debugConfig pointing at a
+        // gitignored keystore made every CI build fail on a fresh checkout.
         create("release") {
             // A release keystore can come from (in order):
             //  1. keystore.properties  (local development, never committed)
@@ -76,7 +73,6 @@ android {
 
     buildTypes {
         debug {
-            signingConfig = signingConfigs.getByName("debugConfig")
             isDebuggable = true
             applicationIdSuffix = ".debug"
             versionNameSuffix = "-debug"
