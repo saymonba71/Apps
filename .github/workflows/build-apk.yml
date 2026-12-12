@@ -63,17 +63,21 @@ jobs:
         run: |
           set -uo pipefail
           # Kotlin compiler errors look like: e: file:///path/File.kt:12:5 message
-          grep -E '^e: file' build-output.log | head -50 | while IFS= read -r line; do
-            file=$(printf '%s' "$line" | sed -E 's#^e: file://[^/]*/(.*\.kt):([0-9]+):([0-9]+).*#\1#')
-            ln=$(printf '%s' "$line" | sed -E 's#^e: file://[^/]*/.*\.kt:([0-9]+):([0-9]+).*#\1#')
-            msg=$(printf '%s' "$line" | sed -E 's#^e: file://[^/]*/[^:]+:[0-9]+:[0-9]+[ :]*(.*)#\1#')
-            echo "::error file=$file,line=$ln,title=Kotlin compile error::$msg"
-          done
-          # Gradle-level failures (no Kotlin error lines)
+          if grep -qE '^e: file' build-output.log; then
+            grep -E '^e: file' build-output.log | head -50 | while IFS= read -r line; do
+              file=$(printf '%s' "$line" | sed -E 's#^e: file://[^/]*/(.*\.kt):([0-9]+):([0-9]+).*#\1#')
+              ln=$(printf '%s' "$line" | sed -E 's#^e: file://[^/]*/.*\.kt:([0-9]+):([0-9]+).*#\1#')
+              msg=$(printf '%s' "$line" | sed -E 's#^e: file://[^/]*/[^:]+:[0-9]+:[0-9]+[ :]*(.*)#\1#')
+              echo "::error file=$file,line=$ln,title=Kotlin compile error::$msg"
+            done
+          fi
+          # Gradle-level failures (no Kotlin error lines). Keep this diagnostic
+          # step successful when grep finds no matches; the explicit fail step
+          # below is responsible for the job's final status.
           if ! grep -qE '^e: file' build-output.log; then
             grep -E 'FAILURE:|What went wrong|error:|Caused by' build-output.log | head -20 | while IFS= read -r line; do
               echo "::error title=Gradle failure::$line"
-            done
+            done || true
           fi
           {
             echo "### Compiler output (tail)"
