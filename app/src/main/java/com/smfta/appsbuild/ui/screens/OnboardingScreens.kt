@@ -32,11 +32,7 @@ fun SplashScreen(
     LaunchedEffect(Unit) {
         visible = true
         delay(900)
-        when {
-            !onboardingDone -> onNavigate("onboarding")
-            !hasUser -> onNavigate("auth")
-            else -> onNavigate("overview")
-        }
+        if (!onboardingDone) onNavigate("onboarding") else onNavigate("overview")
     }
     Box(
         modifier = Modifier
@@ -111,36 +107,6 @@ fun OnboardingScreen(
                 },
                 modifier = Modifier.fillMaxWidth()
             )
-        }
-    }
-}
-
-@Composable
-fun AuthScreen(
-    vm: MainViewModel,
-    onAuthenticated: () -> Unit,
-    onContinueOffline: () -> Unit
-) {
-    Column(
-        modifier = Modifier.fillMaxSize().background(GraphiteBlack).padding(24.dp),
-        verticalArrangement = Arrangement.Center
-    ) {
-        Text("Your Local Workspace", style = MaterialTheme.typography.headlineLarge)
-        Spacer(Modifier.height(10.dp))
-        Text(
-            "SMFTA Apps Build has no account server. Your projects and settings stay on this device. Connect GitHub for cloud builds, Google Drive for backup, and an AI provider with your own key.",
-            style = MaterialTheme.typography.bodyLarge,
-            color = TextSecondary
-        )
-        Spacer(Modifier.height(22.dp))
-        GlassCard(accentColor = ElectricPurple, modifier = Modifier.fillMaxWidth()) {
-            Text("No registration required", style = MaterialTheme.typography.titleMedium)
-            Spacer(Modifier.height(8.dp))
-            Text("GitHub, Drive and AI connections are configured separately in Settings. Secrets are encrypted locally using Android Keystore.", color = TextSecondary)
-            Spacer(Modifier.height(18.dp))
-            GradientButton("Open SMFTA Workspace", onClick = onAuthenticated, modifier = Modifier.fillMaxWidth())
-            Spacer(Modifier.height(8.dp))
-            TextButton(onClick = onContinueOffline, modifier = Modifier.fillMaxWidth()) { Text("Continue in Local Mode", color = CyanBlue) }
         }
     }
 }

@@ -801,18 +801,41 @@ fun AiFixerScreen(vm: MainViewModel, onBack: () -> Unit, onNavigate: (String) ->
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(TerminalBlack)
-                                    .padding(10.dp)
+                                    .border(1.dp, BorderSubtle, RoundedCornerShape(10.dp))
+                                    .padding(8.dp)
                             ) {
-                                Column {
-                                    Text("Before:\n${fix.original_snippet}", fontFamily = FontFamily.Monospace, fontSize = 10.sp, color = CrimsonError)
-                                    Spacer(Modifier.height(6.dp))
-                                    Text("After:\n${fix.fixed_snippet}", fontFamily = FontFamily.Monospace, fontSize = 10.sp, color = EmeraldGreen)
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    fix.original_snippet.lines().forEach { line ->
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .background(CrimsonError.copy(alpha = 0.14f))
+                                                .padding(horizontal = 6.dp, vertical = 1.dp)
+                                        ) {
+                                            Text("- $line", fontFamily = FontFamily.Monospace, fontSize = 10.sp, color = CrimsonError)
+                                        }
+                                    }
+                                    Spacer(Modifier.height(4.dp))
+                                    fix.fixed_snippet.lines().forEach { line ->
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .background(EmeraldGreen.copy(alpha = 0.14f))
+                                                .padding(horizontal = 6.dp, vertical = 1.dp)
+                                        ) {
+                                            Text("+ $line", fontFamily = FontFamily.Monospace, fontSize = 10.sp, color = EmeraldGreen)
+                                        }
+                                    }
                                 }
+                            }
+                            if (ui.autoRepairAttempts > 0) {
+                                Spacer(Modifier.height(4.dp))
+                                Text("Auto-rebuild loop attempt: ${ui.autoRepairAttempts}/2", fontSize = 11.sp, color = CyanBlue)
                             }
                             Spacer(Modifier.height(10.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 GradientButton(
-                                    text = if (ui.isBusy) "Applying..." else "Apply Fix",
+                                    text = if (ui.isBusy) "Applying..." else "Approve & Rebuild",
                                     enabled = !ui.isBusy,
                                     accentStart = EmeraldGreen,
                                     accentEnd = CyanBlue,
@@ -824,7 +847,7 @@ fun AiFixerScreen(vm: MainViewModel, onBack: () -> Unit, onNavigate: (String) ->
                                     modifier = Modifier.weight(1f).height(50.dp),
                                     shape = RoundedCornerShape(16.dp)
                                 ) {
-                                    Text("Rebuild", color = NeonOrangeGlow)
+                                    Text("Build Studio", color = NeonOrangeGlow)
                                 }
                             }
                         }

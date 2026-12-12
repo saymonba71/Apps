@@ -95,23 +95,8 @@ class MainActivity : ComponentActivity() {
                             OnboardingScreen(
                                 onFinish = {
                                     vm.completeOnboarding()
-                                    navController.navigate(Screen.Auth.route) {
+                                    navController.navigate(Screen.Overview.route) {
                                         popUpTo(Screen.Onboarding.route) { inclusive = true }
-                                    }
-                                }
-                            )
-                        }
-                        composable(Screen.Auth.route) {
-                            AuthScreen(
-                                vm = vm,
-                                onAuthenticated = {
-                                    navController.navigate(Screen.Overview.route) {
-                                        popUpTo(Screen.Auth.route) { inclusive = true }
-                                    }
-                                },
-                                onContinueOffline = {
-                                    navController.navigate(Screen.Overview.route) {
-                                        popUpTo(Screen.Auth.route) { inclusive = true }
                                     }
                                 }
                             )
@@ -127,7 +112,6 @@ class MainActivity : ComponentActivity() {
                         composable(Screen.BranchSelection.route) { BranchSelectionScreen(vm, goBack, navigateTo) }
                         composable(Screen.BuildConfiguration.route) { BuildConfigurationScreen(vm, goBack, navigateTo) }
                         composable(Screen.BuildApk.route) { BuildApkScreen(vm, goBack, navigateTo) }
-                        composable(Screen.CloudBuild.route) { CloudBuildScreen(vm, goBack, navigateTo) }
                         composable(Screen.LiveBuildLogs.route) { LiveBuildLogsScreen(vm, goBack, navigateTo) }
                         composable(Screen.BuildResults.route) { BuildResultsScreen(vm, goBack, navigateTo) }
                         composable(Screen.AiFixer.route) { AiFixerScreen(vm, goBack, navigateTo) }

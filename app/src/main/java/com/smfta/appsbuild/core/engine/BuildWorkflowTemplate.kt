@@ -38,12 +38,12 @@ on:
       version_name:
         description: "versionName"
         required: false
-        default: "2.1.0"
+        default: "2.2.0"
         type: string
       version_code:
         description: "versionCode (positive integer)"
         required: false
-        default: "5"
+        default: "6"
         type: string
 
 permissions:
@@ -52,6 +52,9 @@ permissions:
 concurrency:
   group: smfta-android-build-${'$'}{{ github.ref }}
   cancel-in-progress: false
+
+env:
+  GRADLE_OPTS: "-Dorg.gradle.daemon=false -Dorg.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8"
 
 jobs:
   build:
@@ -107,7 +110,7 @@ jobs:
           set -euo pipefail
           BUILD_TYPE="${'$'}{IN_TYPE:-debug_apk}"
           PACKAGE="${'$'}{IN_PKG:-com.smfta.appsbuild}"
-          VERSION_CODE="${'$'}{IN_CODE:-5}"
+          VERSION_CODE="${'$'}{IN_CODE:-6}"
           if ! [[ "${'$'}PACKAGE" =~ ^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+${'$'} ]]; then
             echo "::error::Invalid package name"
             exit 1
@@ -120,7 +123,7 @@ jobs:
             echo "build_type=${'$'}BUILD_TYPE" >> "${'$'}GITHUB_OUTPUT"
             echo "app_name=${'$'}{IN_NAME:-SMFTA Apps Build}" >> "${'$'}GITHUB_OUTPUT"
             echo "package_name=${'$'}PACKAGE" >> "${'$'}GITHUB_OUTPUT"
-            echo "version_name=${'$'}{IN_VER:-2.1.0}" >> "${'$'}GITHUB_OUTPUT"
+            echo "version_name=${'$'}{IN_VER:-2.2.0}" >> "${'$'}GITHUB_OUTPUT"
             echo "version_code=${'$'}VERSION_CODE" >> "${'$'}GITHUB_OUTPUT"
           }
 
@@ -135,6 +138,10 @@ jobs:
         run: |
           set -euo pipefail
           touch gradle.properties
+          grep -q '^android.useAndroidX=' gradle.properties || echo 'android.useAndroidX=true' >> gradle.properties
+          grep -q '^kotlin.code.style=' gradle.properties || echo 'kotlin.code.style=official' >> gradle.properties
+          grep -vE '^(packageName|appName|versionName|versionCode)=' gradle.properties > gradle.properties.tmp || true
+          mv gradle.properties.tmp gradle.properties
           {
             echo ""
             echo "# Injected by the SMFTA Android Build workflow"
@@ -216,6 +223,17 @@ jobs:
             found=$((found + 1))
             sha256sum "${'$'}f" | tee -a "${'$'}GITHUB_STEP_SUMMARY"
           done
+          if [ "${'$'}found" -eq 0 ]; then
+            case "${'$'}BUILD_TYPE" in
+              release_aab) EXT="aab" ;;
+              *)           EXT="apk" ;;
+            esac
+            while IFS= read -r f; do
+              cp "${'$'}f" "${'$'}OUT"/
+              found=$((found + 1))
+              sha256sum "${'$'}f" | tee -a "${'$'}GITHUB_STEP_SUMMARY"
+            done < <(find . -type f -name "*.${'$'}{EXT}" -not -path "./.git/*" -not -path "*androidTest*" | head -20)
+          fi
           if [ "${'$'}found" -eq 0 ]; then
             echo "::error::Gradle produced no artifact matching ${'$'}PATTERN"
             exit 1

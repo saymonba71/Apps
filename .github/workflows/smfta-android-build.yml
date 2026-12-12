@@ -44,12 +44,12 @@ on:
       version_name:
         description: "versionName"
         required: false
-        default: "2.1.0"
+        default: "2.2.0"
         type: string
       version_code:
         description: "versionCode (positive integer)"
         required: false
-        default: "5"
+        default: "6"
         type: string
 
 permissions:
@@ -120,8 +120,8 @@ jobs:
           BUILD_TYPE="${IN_TYPE:-debug_apk}"
           APP_NAME="${IN_NAME:-SMFTA Apps Build}"
           PACKAGE="${IN_PKG:-com.smfta.appsbuild}"
-          VERSION_NAME="${IN_VER:-2.1.0}"
-          VERSION_CODE="${IN_CODE:-5}"
+          VERSION_NAME="${IN_VER:-2.2.0}"
+          VERSION_CODE="${IN_CODE:-6}"
           case "$BUILD_TYPE" in
             debug_apk|release_apk|release_aab) ;;
             *) echo "::error::Unsupported build_type '$BUILD_TYPE'"; exit 1 ;;
@@ -171,6 +171,8 @@ jobs:
           touch gradle.properties
           grep -q '^android.useAndroidX=' gradle.properties || echo 'android.useAndroidX=true' >> gradle.properties
           grep -q '^kotlin.code.style=' gradle.properties || echo 'kotlin.code.style=official' >> gradle.properties
+          grep -vE '^(packageName|appName|versionName|versionCode)=' gradle.properties > gradle.properties.tmp || true
+          mv gradle.properties.tmp gradle.properties
           {
             echo ""
             echo "# Injected by the SMFTA Android Build workflow"

@@ -256,8 +256,14 @@ fun BuildQueueScreen(vm: MainViewModel, onBack: () -> Unit, onNavigate: (String)
                     onClick = { vm.processNextQueueItem() },
                     modifier = Modifier.fillMaxWidth()
                 )
-                OutlinedButton(onClick = { vm.loadQueue() }, modifier = Modifier.fillMaxWidth()) {
-                    Text("Refresh Queue", color = TextPrimary)
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = { vm.enqueueAllProjects() }, modifier = Modifier.weight(1f)) {
+                        Text("Queue All Projects", color = CyanBlue)
+                    }
+                    OutlinedButton(onClick = { vm.loadQueue() }, modifier = Modifier.weight(1f)) {
+                        Text("Refresh Queue", color = TextPrimary)
+                    }
                 }
                 if (ui.errorMessage.isNotBlank()) Text(ui.errorMessage, color = CrimsonError, fontSize = 12.sp)
                 if (ui.statusMessage.isNotBlank()) Text(ui.statusMessage, color = EmeraldGreen, fontSize = 12.sp)

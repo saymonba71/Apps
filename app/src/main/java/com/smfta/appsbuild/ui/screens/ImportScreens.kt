@@ -175,8 +175,39 @@ private fun SingleFormatImportScreen(
             if (ui.statusMessage.isNotBlank()) {
                 GlassCard(accentColor = EmeraldGreen, modifier = Modifier.fillMaxWidth()) {
                     Text(ui.statusMessage, color = EmeraldGreen)
+                    if (expectedExt == "zip" && ui.selectedProject != null) {
+                        Spacer(Modifier.height(10.dp))
+                        OutlinedButton(
+                            onClick = { vm.repairSelectedZipProject() },
+                            enabled = !ui.isBusy,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Auto-Repair Missing Gradle Files", color = CyanBlue)
+                        }
+                    }
+                    if (expectedExt == "html" && ui.selectedProject != null) {
+                        Spacer(Modifier.height(10.dp))
+                        OutlinedButton(
+                            onClick = {
+                                val proj = ui.selectedProject
+                                if (proj != null) vm.buildOfflineHtmlApk(proj.name, proj.packageName)
+                            },
+                            enabled = !ui.isBusy,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Generate Offline Android APK Project", color = CyanBlue)
+                        }
+                    }
                     Spacer(Modifier.height(10.dp))
-                    GradientButton(text = "Open Next Step", onClick = onNext, modifier = Modifier.fillMaxWidth())
+                    GradientButton(text = "Open Build Studio / Next", onClick = onNext, modifier = Modifier.fillMaxWidth())
+                }
+            }
+            ui.repairReport?.let { report ->
+                GlassCard(accentColor = if (report.isReadyForBuild) EmeraldGreen else AmberWarning, modifier = Modifier.fillMaxWidth()) {
+                    Text(report.summary, color = if (report.isReadyForBuild) EmeraldGreen else AmberWarning)
+                    report.repairedFiles.forEach { file ->
+                        Text("• Added: $file", fontSize = 11.sp, color = CyanBlue)
+                    }
                 }
             }
         }

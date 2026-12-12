@@ -44,213 +44,132 @@ fun OverviewDashboardScreen(
     val settings by vm.settings.collectAsState()
     val notifications by vm.notifications.collectAsState()
 
-    val quickTabs = listOf(
-        Triple("Overview", Icons.Default.Home, "overview"),
-        Triple("Import", Icons.Default.Download, "import_project"),
-        Triple("Build APK", Icons.Default.RocketLaunch, "build_apk"),
-        Triple("AI Fixer", Icons.Default.AutoFixHigh, "ai_fixer"),
-        Triple("Library", Icons.Default.Folder, "apk_library")
-    )
+    val ui by vm.ui.collectAsState()
 
-    NeonWaveBackdrop {
-        Column(modifier = Modifier.fillMaxSize()) {
-            SmftaBrandHeader(
-                userInitial = settings.githubUsername.ifBlank { "S" },
-                notificationCount = notifications.count { !it.isRead },
-                onNotificationsClick = { onNavigate("notifications") },
-                onProfileClick = { onNavigate("user_profile") }
-            )
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(GraphiteBlack)
+    ) {
+        SmftaBrandHeader(
+            userInitial = settings.githubUsername.ifBlank { "S" },
+            notificationCount = notifications.count { !it.isRead },
+            onNotificationsClick = { onNavigate("notifications") },
+            onProfileClick = { onNavigate("user_profile") }
+        )
 
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 16.dp),
-                contentPadding = PaddingValues(top = 4.dp, bottom = 18.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                // Quick Pill Tabs matching reference Home
-                item {
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(quickTabs) { (label, icon, route) ->
-                            val active = route == "overview"
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(50))
-                                    .background(
-                                        if (active) Brush.horizontalGradient(listOf(NeonOrange, NeonOrangeGlow))
-                                        else Brush.horizontalGradient(listOf(CardDark.copy(alpha = 0.9f), CardDark.copy(alpha = 0.9f)))
-                                    )
-                                    .border(1.dp, if (active) NeonGold else BorderSubtle, RoundedCornerShape(50))
-                                    .clickable { if (!active) onNavigate(route) }
-                                    .padding(horizontal = 14.dp, vertical = 8.dp)
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(icon, contentDescription = null, tint = if (active) Color.White else TextSecondary, modifier = Modifier.size(15.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(label, fontSize = 12.sp, fontWeight = if (active) FontWeight.Bold else FontWeight.Medium, color = if (active) Color.White else TextPrimary)
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Hero Banner with 3D Android Mascot
-                item {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(22.dp))
-                            .background(
-                                Brush.linearGradient(
-                                    colors = listOf(Color(0xFF141112), Color(0xFF2B1306), Color(0xFF0A0810)),
-                                    start = Offset(0f, 0f),
-                                    end = Offset(900f, 450f)
-                                )
-                            )
-                            .border(
-                                1.5.dp,
-                                Brush.linearGradient(listOf(NeonOrangeGlow.copy(alpha = 0.8f), BorderSubtle, NeonOrange)),
-                                RoundedCornerShape(22.dp)
-                            )
-                            .padding(16.dp)
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 16.dp),
+            contentPadding = PaddingValues(top = 6.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            // Simple Hero Card
+            item {
+                GlassCard(
+                    accentColor = NeonOrange,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Column(modifier = Modifier.weight(1.3f)) {
-                                Text("Build Android Apps.", fontSize = 21.sp, fontWeight = FontWeight.ExtraBold, color = TextPrimary)
-                                Text("Smarter.", fontSize = 21.sp, fontWeight = FontWeight.ExtraBold, color = NeonOrangeGlow)
-                                Spacer(Modifier.height(6.dp))
-                                Text(
-                                    "Turn your ideas into powerful Android apps with SMFTA Apps Build.",
-                                    fontSize = 11.sp,
-                                    color = TextSecondary,
-                                    lineHeight = 15.sp
-                                )
-                                Spacer(Modifier.height(14.dp))
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(50))
-                                            .background(Brush.horizontalGradient(listOf(NeonGold, NeonOrange)))
-                                            .clickable { onNavigate("import_project") }
-                                            .padding(horizontal = 13.dp, vertical = 8.dp)
-                                    ) {
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Icon(Icons.Default.Download, contentDescription = null, tint = GraphiteBlack, modifier = Modifier.size(14.dp))
-                                            Spacer(Modifier.width(5.dp))
-                                            Text("Import Project", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = GraphiteBlack)
-                                            Spacer(Modifier.width(3.dp))
-                                            Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = null, tint = GraphiteBlack, modifier = Modifier.size(13.dp))
-                                        }
-                                    }
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(50))
-                                            .background(Color(0xAA161B26))
-                                            .border(1.dp, BorderSubtle, RoundedCornerShape(50))
-                                            .clickable { onNavigate("github_connect") }
-                                            .padding(horizontal = 11.dp, vertical = 8.dp)
-                                    ) {
-                                        Text(
-                                            if (settings.githubUsername.isNotBlank()) "@${settings.githubUsername}" else "GitHub",
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = TextPrimary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                }
-                            }
-                            Spacer(Modifier.width(8.dp))
-                            Image(
-                                painter = painterResource(id = R.drawable.img_android_hero),
-                                contentDescription = "Android Builder Mascot",
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier
-                                    .size(112.dp)
-                                    .clip(RoundedCornerShape(18.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                "SMFTA App Builder",
+                                fontSize = 20.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = TextPrimary
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                "Import a ZIP or HTML project, auto-repair, and build an APK in one tap.",
+                                fontSize = 12.sp,
+                                color = TextSecondary,
+                                lineHeight = 16.sp
                             )
                         }
+                        Spacer(Modifier.width(12.dp))
+                        StatusBadge(
+                            label = if (settings.githubUsername.isNotBlank()) "GitHub OK" else "Connect GitHub",
+                            color = if (settings.githubUsername.isNotBlank()) EmeraldGreen else AmberWarning
+                        )
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    GradientButton(
+                        text = "Import ZIP or HTML Project",
+                        icon = Icons.Default.FolderZip,
+                        onClick = { onNavigate("import_project") },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+
+            // Compact 4-Stat Strip
+            item {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    HomeStatCard("Projects", projects.size.toString(), Icons.Default.Folder, NeonOrangeGlow, Modifier.weight(1f)) {
+                        onNavigate("project_library")
+                    }
+                    HomeStatCard("Builds", builds.size.toString(), Icons.Default.RocketLaunch, ElectricPurple, Modifier.weight(1f)) {
+                        onNavigate("build_history")
+                    }
+                    HomeStatCard("APKs", artifacts.count { it.artifactType.equals("apk", true) }.toString(), Icons.Default.Inventory2, EmeraldGreen, Modifier.weight(1f)) {
+                        onNavigate("apk_library")
+                    }
+                    HomeStatCard("Queue", ui.buildQueue.size.toString(), Icons.Default.Queue, CyanBlue, Modifier.weight(1f)) {
+                        onNavigate("build_queue")
                     }
                 }
+            }
 
-                // 3 Stat Cards Row
-                item {
+            // Clean Primary Actions List
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    HomeFeatureTile("Build Studio (Auto)", "Auto-push, workflow & APK build", Icons.Default.CloudUpload, CyanBlue, Modifier.fillMaxWidth()) {
+                        onNavigate("build_apk")
+                    }
+                    HomeFeatureTile("AI Auto-Fixer", "Before/After diff & auto-rebuild", Icons.Default.AutoFixHigh, ElectricPurple, Modifier.fillMaxWidth()) {
+                        onNavigate("ai_fixer")
+                    }
+                    HomeFeatureTile("Website / HTML to APK", "Online URL or offline HTML bundle", Icons.Default.Language, EmeraldGreen, Modifier.fillMaxWidth()) {
+                        onNavigate("website_to_apk")
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                        HomeStatCard("Projects", projects.size.toString(), Icons.Default.Folder, NeonOrangeGlow, Modifier.weight(1f)) {
-                            onNavigate("project_library")
-                        }
-                        HomeStatCard("Builds", builds.size.toString(), Icons.Default.RocketLaunch, ElectricPurple, Modifier.weight(1f)) {
-                            onNavigate("build_history")
-                        }
-                        HomeStatCard("APKs", artifacts.count { it.artifactType.equals("apk", true) }.toString(), Icons.Default.Inventory2, EmeraldGreen, Modifier.weight(1f)) {
+                        HomeFeatureTile("APK Library", "Verified APKs", Icons.Default.Inventory2, NeonMagenta, Modifier.weight(1f)) {
                             onNavigate("apk_library")
                         }
-                    }
-                }
-
-                // 2x3 Clean Feature Grid matching reference screenshot
-                item {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                            HomeFeatureTile("Import Project", "ZIP, Gradle, HTML, APK", Icons.Default.Folder, NeonOrangeGlow, Modifier.weight(1f)) {
-                                onNavigate("import_project")
-                            }
-                            HomeFeatureTile("Cloud Build", "Debug • Release • AAB", Icons.Default.CloudUpload, CyanBlue, Modifier.weight(1f)) {
-                                onNavigate("build_apk")
-                            }
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                            HomeFeatureTile("AI Fixer", "Analyze errors • Auto-heal", Icons.Default.Memory, ElectricPurple, Modifier.weight(1f)) {
-                                onNavigate("ai_fixer")
-                            }
-                            HomeFeatureTile("Website to APK", "Turn any URL into APK", Icons.Default.Language, EmeraldGreen, Modifier.weight(1f)) {
-                                onNavigate("website_to_apk")
-                            }
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                            HomeFeatureTile("APK Tools", "Inspect manifest & certs", Icons.Default.Build, CyanBlue, Modifier.weight(1f)) {
-                                onNavigate("apk_tools")
-                            }
-                            HomeFeatureTile("Library", "Your projects & APKs", Icons.Default.LibraryBooks, NeonMagenta, Modifier.weight(1f)) {
-                                onNavigate("apk_library")
-                            }
+                        HomeFeatureTile("APK Tools", "Inspect cert", Icons.Default.Build, NeonOrangeGlow, Modifier.weight(1f)) {
+                            onNavigate("apk_tools")
                         }
                     }
                 }
+            }
 
-                // Recent Activity Card
-                item {
-                    NeonSpectrumCard(
-                        startColor = NeonOrangeGlow,
-                        endColor = NeonOrange,
-                        onClick = { onNavigate("build_history") },
-                        contentPadding = PaddingValues(14.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                            Icon(Icons.Default.History, contentDescription = null, tint = NeonOrangeGlow, modifier = Modifier.size(26.dp))
-                            Spacer(Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("Recent Activity", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
-                                val latest = builds.firstOrNull()
-                                Text(
-                                    latest?.let { "${it.projectName} • ${it.status}" }
-                                        ?: "No recent activity yet. Start by importing a project.",
-                                    fontSize = 11.sp,
-                                    color = TextSecondary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            Surface(
-                                shape = RoundedCornerShape(50),
-                                color = Color(0xFF1D2230),
-                                border = BorderStroke(1.dp, BorderSubtle)
-                            ) {
-                                Text("View All →", color = TextPrimary, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp))
-                            }
+            // Recent Activity Card
+            item {
+                GlassCard(
+                    accentColor = BorderSubtle,
+                    onClick = { onNavigate("build_history") },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        Icon(Icons.Default.History, contentDescription = null, tint = NeonOrangeGlow, modifier = Modifier.size(22.dp))
+                        Spacer(Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Recent Build", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
+                            val latest = builds.firstOrNull()
+                            Text(
+                                latest?.let { "${it.projectName} • ${it.status}" }
+                                    ?: "No builds yet. Import a project to start.",
+                                fontSize = 11.sp,
+                                color = TextSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
+                        CircularArrowButton(NeonOrangeGlow)
                     }
                 }
             }

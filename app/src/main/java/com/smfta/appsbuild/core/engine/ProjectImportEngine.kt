@@ -92,10 +92,20 @@ class ProjectImportEngine(private val context: Context) {
                 File(dir, "index.html").isFile
 
         if (looksLikeRoot(extractedDir)) return extractedDir
-        val children = extractedDir.listFiles()?.filter { !it.name.startsWith("__MACOSX") }.orEmpty()
-        if (children.size == 1 && children[0].isDirectory) {
-            val nested = children[0]
-            if (looksLikeRoot(nested) || File(nested, "android").isDirectory) return nested
+        val children = extractedDir.listFiles()
+            ?.filter { it.isDirectory && !it.name.startsWith("__MACOSX") && !it.name.startsWith(".") }
+            .orEmpty()
+        for (child in children) {
+            if (looksLikeRoot(child) || File(child, "android").isDirectory) return child
+        }
+        // Check one level deeper (e.g., export/MyAndroidProject/settings.gradle.kts)
+        for (child in children) {
+            val grandChildren = child.listFiles()
+                ?.filter { it.isDirectory && !it.name.startsWith("__MACOSX") && !it.name.startsWith(".") }
+                .orEmpty()
+            for (grandChild in grandChildren) {
+                if (looksLikeRoot(grandChild) || File(grandChild, "android").isDirectory) return grandChild
+            }
         }
         return extractedDir
     }
@@ -153,7 +163,10 @@ class ProjectImportEngine(private val context: Context) {
             var hasManifest = false
             var hasGradlew = false
             var isHtml = ext == "html" || ext == "htm"
-            var detectedPackage = "com.smfta.${fileName.substringBeforeLast('.').lowercase().replace(Regex("[^a-z0-9]"), "")}"
+            val safeSlug = fileName.substringBeforeLast('.').lowercase()
+                .replace(Regex("[^a-z0-9]"), "")
+                .let { if (it.isBlank() || it.first().isDigit()) "app$it" else it }
+            var detectedPackage = "com.smfta.$safeSlug"
             var summary = ""
 
             var resolvedLocalPath = destFile.absolutePath

@@ -3,7 +3,6 @@ package com.smfta.appsbuild.ui.navigation
 sealed class Screen(val route: String, val title: String) {
     data object Splash : Screen("splash", "SMFTA Apps Build")
     data object Onboarding : Screen("onboarding", "Welcome")
-    data object Auth : Screen("auth", "Authentication")
     data object Overview : Screen("overview", "Overview Dashboard")
     data object ImportProject : Screen("import_project", "Import Project")
     data object ZipImport : Screen("import_zip", "ZIP Import")
@@ -15,7 +14,6 @@ sealed class Screen(val route: String, val title: String) {
     data object BranchSelection : Screen("branch_select", "Branch Selection")
     data object BuildConfiguration : Screen("build_config", "Build Configuration")
     data object BuildApk : Screen("build_apk", "Build APK")
-    data object CloudBuild : Screen("cloud_build", "Cloud Build")
     data object LiveBuildLogs : Screen("live_build_logs", "Live Build Logs")
     data object BuildResults : Screen("build_results", "Build Results")
     data object AiFixer : Screen("ai_fixer", "AI Fixer")

@@ -81,7 +81,9 @@ data class UiState(
     val rescanChecks: List<DiagnosticCheckDto> = emptyList(),
     val signingKeystoreName: String = "",
     val workflowInstalled: Boolean? = null,
-    val githubConnected: Boolean = false
+    val githubConnected: Boolean = false,
+    val repairReport: ProjectRepairReport? = null,
+    val autoRepairAttempts: Int = 0
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -90,6 +92,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val tokenStore = SecureTokenStore(application)
     val settingsStore = SettingsDataStore(application)
     private val importEngine = ProjectImportEngine(application)
+    private val repairEngine = ProjectRepairEngine(application)
     private val inspectorEngine = ApkInspectorEngine(application)
     val brandingEngine = BrandingEngine(application)
     val apkDownloader = ApkDownloader(application)
@@ -342,6 +345,93 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return run.toBuildJob(repoFullName, branch, buildType, appName, packageName, versionName, versionCode)
     }
 
+    private suspend fun ensureBuildWorkflowInstalled(repoFullName: String, branch: String): Boolean {
+        val token = githubToken(); val (owner, repo) = repoParts(repoFullName); val bearer = auth(token)
+        val exists = runCatching {
+            withContext(Dispatchers.IO) {
+                github.workflows(bearer, owner, repo).workflows.any { it.path.endsWith(BUILD_WORKFLOW_FILE) }
+            }
+        }.getOrDefault(false)
+        if (exists) {
+            _ui.update { it.copy(workflowInstalled = true) }
+            return false
+        }
+        _ui.update { it.copy(statusMessage = "Installing build workflow automatically on $repoFullName…") }
+        val yaml = BuildWorkflowTemplate.content
+        val encoded = Base64.encodeToString(yaml.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+        val existingSha = runCatching {
+            withContext(Dispatchers.IO) { github.content(bearer, owner, repo, ".github/workflows/$BUILD_WORKFLOW_FILE", branch) }.sha
+        }.getOrNull()
+        withContext(Dispatchers.IO) {
+            github.putContent(
+                bearer, owner, repo, ".github/workflows/$BUILD_WORKFLOW_FILE",
+                GitHubFileCommitRequest(
+                    message = "SMFTA Apps Build: auto-install build workflow",
+                    content = encoded,
+                    sha = existingSha,
+                    branch = branch
+                )
+            )
+        }
+        _ui.update { it.copy(workflowInstalled = true) }
+        // Give GitHub a moment to register the newly committed workflow file
+        delay(2500)
+        return true
+    }
+
+    private suspend fun pushLocalProjectInternal(project: ProjectEntity, repoName: String, branch: String): String {
+        val token = githubToken(); val (owner, repo) = repoParts(repoName); val bearer = auth(token)
+        val selectedRoot = File(project.localPath)
+        val sourceRoot = if (File(selectedRoot, "android").isDirectory) File(selectedRoot, "android") else selectedRoot
+        require(sourceRoot.isDirectory) { "Selected project path is not a local directory." }
+        require(File(sourceRoot, "settings.gradle.kts").exists() || File(sourceRoot, "settings.gradle").exists()) { "Gradle settings file is missing." }
+        require(File(sourceRoot, "app/build.gradle.kts").exists() || File(sourceRoot, "app/build.gradle").exists()) { "app/build.gradle(.kts) is missing." }
+        val files = sourceRoot.walkTopDown().filter { file ->
+            if (!file.isFile) return@filter false
+            val rel = file.relativeTo(sourceRoot).invariantSeparatorsPath
+            val segments = rel.split("/")
+            segments.none { it in setOf(".git", ".gradle", "build", "signing", "keystore") } &&
+                file.name !in setOf("local.properties", "release-keystore.jks", "keystore.properties", "google-services.json", "credentials.json", "service-account.json", "token.json") &&
+                !file.extension.lowercase().let { it in setOf("jks", "keystore", "p12", "pfx", "pem", "key") } &&
+                !file.name.startsWith(".env", true)
+        }.toMutableList()
+        // The GitHub Actions workflow lives at repository root, not inside android/.
+        var suppliedWorkflow: File? = null
+        listOf(
+            File(selectedRoot, ".github/workflows/$BUILD_WORKFLOW_FILE"),
+            File(selectedRoot, "android/.github/workflows/$BUILD_WORKFLOW_FILE")
+        ).firstOrNull { it.isFile }?.let { workflowFile ->
+            suppliedWorkflow = workflowFile
+            if (files.none { it.canonicalFile == workflowFile.canonicalFile }) files += workflowFile
+        }
+        require(files.isNotEmpty()) { "No source files found to push." }
+        val totalBytes = files.sumOf { it.length() }
+        require(totalBytes <= 80L * 1024L * 1024L) { "Project source exceeds the 80 MB safe GitHub API upload limit. Push it with Git instead." }
+        val ref = withContext(Dispatchers.IO) { github.branchRef(bearer, owner, repo, branch) }
+        val treeEntries = mutableListOf<GitHubTreeEntry>()
+        files.forEachIndexed { index, file ->
+            require(file.length() <= 45L * 1024L * 1024L) { "${file.name} exceeds the 45 MB per-file upload limit." }
+            val isWorkflow = suppliedWorkflow != null && file.canonicalFile == suppliedWorkflow!!.canonicalFile
+            val relative = if (isWorkflow) {
+                ".github/workflows/$BUILD_WORKFLOW_FILE"
+            } else {
+                "android/${file.relativeTo(sourceRoot).invariantSeparatorsPath}"
+            }
+            val hash = withContext(Dispatchers.IO) { gitBlobSha(file) }
+            val exists = withContext(Dispatchers.IO) { remoteBlobExists(bearer, owner, repo, relative, ref.`object`.sha, hash) }
+            val blobSha = if (exists) hash else {
+                val encoded = Base64.encodeToString(file.readBytes(), Base64.NO_WRAP)
+                withContext(Dispatchers.IO) { github.createBlob(bearer, owner, repo, GitHubBlobRequest(encoded)).sha }
+            }
+            treeEntries += GitHubTreeEntry(relative, mode = if (file.name == "gradlew") "100755" else "100644", sha = blobSha)
+            _ui.update { it.copy(statusMessage = "Syncing project files to GitHub: ${index + 1}/${files.size}") }
+        }
+        val tree = withContext(Dispatchers.IO) { github.createTree(bearer, owner, repo, GitHubTreeRequest(ref.`object`.sha, treeEntries)) }
+        val commit = withContext(Dispatchers.IO) { github.createCommit(bearer, owner, repo, GitHubCommitRequest("SMFTA Apps Build: add/update ${project.name}", tree.sha, listOf(ref.`object`.sha))) }
+        withContext(Dispatchers.IO) { github.updateBranch(bearer, owner, repo, branch, GitHubUpdateRefRequest(commit.sha, false)) }
+        return commit.sha
+    }
+
     fun setupWorkflowAndTriggerBuild(onTriggered: () -> Unit) {
         viewModelScope.launch {
             val state = _ui.value
@@ -365,8 +455,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
             val branch = _ui.value.selectedBranch.ifBlank { "main" }
-            _ui.update { it.copy(isBusy = true, errorMessage = "", statusMessage = "Checking SDK workflow & dispatching cloud build on $autoRepo…") }
+            _ui.update { it.copy(isBusy = true, errorMessage = "", statusMessage = "Preparing automated APK build on $autoRepo…") }
             runCatching {
+                val localProject = state.selectedProject
+                if (localProject != null && localProject.sourceType != "github" && localProject.isGradleProject) {
+                    val projectDir = File(localProject.localPath)
+                    if (projectDir.isDirectory) {
+                        _ui.update { it.copy(statusMessage = "Auto-pushing '${localProject.name}' to $autoRepo ($branch)…") }
+                        pushLocalProjectInternal(localProject, autoRepo, branch)
+                    }
+                }
+                ensureBuildWorkflowInstalled(autoRepo, branch)
+                _ui.update { it.copy(statusMessage = "Dispatching cloud APK build on $autoRepo…") }
                 withContext(Dispatchers.IO) {
                     dispatchBuild(autoRepo, branch, state.buildType, state.buildAppName, state.buildPackageName, state.buildVersionName, state.buildVersionCode)
                 }
@@ -379,7 +479,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             activeBuild = job,
                             activeBuildLogs = "",
                             activeArtifacts = emptyList(),
-                            statusMessage = "GitHub Actions run #${job.github_run_id} started on $autoRepo. Live progress & APK artifacts will update automatically."
+                            verificationResult = null,
+                            statusMessage = "GitHub Actions run #${job.github_run_id} started on $autoRepo. Live progress, auto-verification & AI Auto-Fix are active."
                         )
                     }
                     startBuildPolling()
@@ -517,13 +618,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (job.status in setOf("SUCCESS", "FAILURE", "CANCELLED")) {
                     pollingJob?.cancel()
                     if (_ui.value.repairBuildResult == "IN_PROGRESS") {
-                        if (job.status == "SUCCESS") { _ui.update { it.copy(repairStage = "Verifying Repaired Artifact", repairBuildResult = "SUCCESS") }; verifyActiveBuild() }
-                        else _ui.update { it.copy(repairStage = "Rebuild Failed", repairBuildResult = job.status, repairTestResult = "NOT_RUN") }
+                        if (job.status == "SUCCESS") {
+                            _ui.update { it.copy(repairStage = "Verifying Repaired Artifact", repairBuildResult = "SUCCESS", autoRepairAttempts = 0) }
+                            verifyActiveBuild()
+                        } else if (job.status == "FAILURE" && _ui.value.aiAutoHealEnabled && _ui.value.autoRepairAttempts < 2 && logs.isNotBlank() && autoDiagnosedRunId != job.github_run_id) {
+                            autoDiagnosedRunId = job.github_run_id
+                            val attempt = _ui.value.autoRepairAttempts + 1
+                            _ui.update { it.copy(repairStage = "Rebuild Failed • Auto-Diagnosing (Attempt $attempt/2)", repairBuildResult = job.status, repairTestResult = "NOT_RUN", autoRepairAttempts = attempt) }
+                            if (runCatching { aiConfig() }.isSuccess) {
+                                runAiAutoRepairWorkflow(logs, extractFailingFilePath(logs), "")
+                            }
+                        } else {
+                            _ui.update { it.copy(repairStage = "Rebuild Failed", repairBuildResult = job.status, repairTestResult = "NOT_RUN") }
+                        }
+                    } else if (job.status == "SUCCESS" && arts.isNotEmpty() && _ui.value.verificationResult == null && !_ui.value.isBusy) {
+                        verifyActiveBuild()
                     } else if (job.status == "FAILURE" && _ui.value.aiAutoHealEnabled && logs.isNotBlank() && autoDiagnosedRunId != job.github_run_id) {
                         autoDiagnosedRunId = job.github_run_id
                         val hasAi = runCatching { aiConfig() }.isSuccess
                         if (hasAi) {
-                            runAiAutoRepairWorkflow(logs, "", "")
+                            val failingFile = extractFailingFilePath(logs)
+                            runAiAutoRepairWorkflow(logs, failingFile, "")
                         } else {
                             _ui.update { it.copy(repairStage = "Build Failed • Configure AI Provider to Auto-Diagnose") }
                         }
@@ -531,6 +646,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }.onFailure { e -> _ui.update { it.copy(errorMessage = "GitHub refresh failed: ${githubError(e)}") } }
         }
+    }
+
+    private fun extractFailingFilePath(logs: String): String {
+        val patterns = listOf(
+            Regex("""e:\s*file:///[^/]*(?:android/)?((?:app/|src/|build\.gradle|settings\.gradle)[^\s:]+\.(?:kt|java|xml|kts|gradle))"""),
+            Regex("""((?:app/src/main/)[^\s:]+\.(?:kt|java|xml))"""),
+            Regex("""((?:android/)?app/build\.gradle(?:\.kts)?)""")
+        )
+        for (pattern in patterns) {
+            val match = pattern.find(logs)
+            if (match != null) {
+                return match.groupValues[1].trimStart('/').removePrefix("android/")
+            }
+        }
+        return ""
     }
     fun selectBuild(record: BuildEntity) {
         val job = BuildJobDto(record.id, record.projectId, record.projectName, "", "1.0.0", 1, record.buildType, record.githubRepo, record.githubBranch, record.githubRunId, "", record.status, "PENDING", emptyList(), record.logs, record.errorSummary, record.startedAt, record.completedAt)
@@ -627,62 +757,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch {
             _ui.update { it.copy(isBusy = true, errorMessage = "", statusMessage = "Preparing GitHub source commit…") }
-            runCatching {
-                val token = githubToken(); val (owner, repo) = repoParts(repoName); val bearer = auth(token)
-                val selectedRoot = File(project.localPath)
-                val sourceRoot = if (File(selectedRoot, "android").isDirectory) File(selectedRoot, "android") else selectedRoot
-                require(sourceRoot.isDirectory) { "Selected project path is not a local directory." }
-                require(File(sourceRoot, "settings.gradle.kts").exists() || File(sourceRoot, "settings.gradle").exists()) { "Gradle settings file is missing." }
-                require(File(sourceRoot, "app/build.gradle.kts").exists() || File(sourceRoot, "app/build.gradle").exists()) { "app/build.gradle(.kts) is missing." }
-                val files = sourceRoot.walkTopDown().filter { file ->
-                    if (!file.isFile) return@filter false
-                    val rel = file.relativeTo(sourceRoot).invariantSeparatorsPath
-                    val segments = rel.split("/")
-                    segments.none { it in setOf(".git", ".gradle", "build", "signing", "keystore") } &&
-                        file.name !in setOf("local.properties", "release-keystore.jks", "keystore.properties", "google-services.json", "credentials.json", "service-account.json", "token.json") &&
-                        !file.extension.lowercase().let { it in setOf("jks", "keystore", "p12", "pfx", "pem", "key") } &&
-                        !file.name.startsWith(".env", true)
-                }.toMutableList()
-                // The GitHub Actions workflow lives at repository root, not inside android/.
-                var suppliedWorkflow: File? = null
-                listOf(
-                    File(selectedRoot, ".github/workflows/$BUILD_WORKFLOW_FILE"),
-                    File(selectedRoot, "android/.github/workflows/$BUILD_WORKFLOW_FILE")
-                ).firstOrNull { it.isFile }?.let { workflowFile ->
-                    suppliedWorkflow = workflowFile
-                    if (files.none { it.canonicalFile == workflowFile.canonicalFile }) files += workflowFile
-                }
-                require(files.isNotEmpty()) { "No source files found to push." }
-                val totalBytes = files.sumOf { it.length() }
-                require(totalBytes <= 80L * 1024L * 1024L) { "Project source exceeds the 80 MB safe GitHub API upload limit. Push it with Git instead." }
-                val ref = withContext(Dispatchers.IO) { github.branchRef(bearer, owner, repo, branch) }
-                val treeEntries = mutableListOf<GitHubTreeEntry>()
-                files.forEachIndexed { index, file ->
-                    require(file.length() <= 45L * 1024L * 1024L) { "${file.name} exceeds the 45 MB per-file upload limit." }
-                    val isWorkflow = suppliedWorkflow != null && file.canonicalFile == suppliedWorkflow!!.canonicalFile
-                    // The workflow must live at the repository root so GitHub registers it and the app can dispatch it.
-                    val relative = if (isWorkflow) {
-                        ".github/workflows/$BUILD_WORKFLOW_FILE"
-                    } else {
-                        "android/${file.relativeTo(sourceRoot).invariantSeparatorsPath}"
-                    }
-                    val hash = withContext(Dispatchers.IO) { gitBlobSha(file) }
-                    val exists = withContext(Dispatchers.IO) { remoteBlobExists(bearer, owner, repo, relative, ref.`object`.sha, hash) }
-                    val blobSha = if (exists) hash else {
-                        val encoded = Base64.encodeToString(file.readBytes(), Base64.NO_WRAP)
-                        withContext(Dispatchers.IO) { github.createBlob(bearer, owner, repo, GitHubBlobRequest(encoded)).sha }
-                    }
-                    treeEntries += GitHubTreeEntry(relative, mode = if (file.name == "gradlew") "100755" else "100644", sha = blobSha)
-                    _ui.update { it.copy(statusMessage = "Uploading source files to GitHub: ${index + 1}/${files.size}") }
-                }
-                val tree = withContext(Dispatchers.IO) { github.createTree(bearer, owner, repo, GitHubTreeRequest(ref.`object`.sha, treeEntries)) }
-                val commit = withContext(Dispatchers.IO) { github.createCommit(bearer, owner, repo, GitHubCommitRequest("SMFTA Apps Build: add/update ${project.name}", tree.sha, listOf(ref.`object`.sha))) }
-                withContext(Dispatchers.IO) { github.updateBranch(bearer, owner, repo, branch, GitHubUpdateRefRequest(commit.sha, false)) }
-                commit.sha
-            }.onSuccess { sha ->
-                _ui.update { it.copy(isBusy = false, statusMessage = "Source pushed to $repoName ($branch). Commit ${sha.take(8)}. You can now trigger the GitHub Actions build.", errorMessage = "") }
-                db.notificationDao().insert(NotificationEntity("ntf_${UUID.randomUUID().toString().take(8)}", "Project pushed to GitHub", "$repoName • $branch • ${sha.take(8)}", "github"))
-            }.onFailure { e -> _ui.update { it.copy(isBusy = false, errorMessage = "GitHub source push failed: ${githubError(e)}") } }
+            runCatching { pushLocalProjectInternal(project, repoName, branch) }
+                .onSuccess { sha ->
+                    _ui.update { it.copy(isBusy = false, statusMessage = "Source pushed to $repoName ($branch). Commit ${sha.take(8)}. You can now trigger the GitHub Actions build.", errorMessage = "") }
+                    db.notificationDao().insert(NotificationEntity("ntf_${UUID.randomUUID().toString().take(8)}", "Project pushed to GitHub", "$repoName • $branch • ${sha.take(8)}", "github"))
+                }.onFailure { e -> _ui.update { it.copy(isBusy = false, errorMessage = "GitHub source push failed: ${githubError(e)}") } }
         }
     }
 
@@ -973,25 +1052,43 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
     private suspend fun downloadAndExtractArtifact(build: BuildJobDto, artifact: ArtifactDto): File = withContext(Dispatchers.IO) {
-        val token = githubToken(); val (owner, repo) = repoParts(build.github_repo)
+        val token = githubToken()
         val zipBody = github.download(artifact.download_url, auth(token))
         val zipFile = File(app.cacheDir, "gh-artifact-${artifact.id}.zip")
-        zipBody.byteStream().use { input -> zipFile.outputStream().use { input.copyTo(it) } }
-        val outDir = File(app.getExternalFilesDir("artifacts") ?: File(app.filesDir, "artifacts"), "run-${build.github_run_id}").apply { mkdirs() }
-        var output: File? = null
-        ZipInputStream(zipFile.inputStream()).use { zin ->
-            while (true) {
-                val entry = zin.nextEntry ?: break
-                if (!entry.isDirectory && (entry.name.endsWith(".apk", true) || entry.name.endsWith(".aab", true))) {
-                    val target = File(outDir, File(entry.name).name)
-                    target.outputStream().use { zin.copyTo(it) }
-                    output = target
+        try {
+            zipBody.byteStream().use { input -> zipFile.outputStream().use { input.copyTo(it) } }
+            val outDir = File(app.getExternalFilesDir("artifacts") ?: File(app.filesDir, "artifacts"), "run-${build.github_run_id}").apply { mkdirs() }
+            val canonicalPrefix = outDir.canonicalPath + File.separator
+            var output: File? = null
+            var extractedBytes = 0L
+            ZipInputStream(zipFile.inputStream()).use { zin ->
+                while (true) {
+                    val entry = zin.nextEntry ?: break
+                    if (!entry.isDirectory && (entry.name.endsWith(".apk", true) || entry.name.endsWith(".aab", true))) {
+                        val safeName = File(entry.name.replace('\\', '/')).name
+                            .replace(Regex("[^A-Za-z0-9._-]"), "_")
+                            .ifBlank { "smfta-artifact.apk" }
+                        val target = File(outDir, safeName)
+                        require(target.canonicalPath.startsWith(canonicalPrefix)) { "Unsafe artifact path blocked." }
+                        target.outputStream().use { out ->
+                            val buf = ByteArray(8192)
+                            while (true) {
+                                val read = zin.read(buf)
+                                if (read <= 0) break
+                                extractedBytes += read
+                                require(extractedBytes <= 250L * 1024L * 1024L) { "Artifact exceeds 250 MB safety limit." }
+                                out.write(buf, 0, read)
+                            }
+                        }
+                        output = target
+                    }
+                    zin.closeEntry()
                 }
-                zin.closeEntry()
             }
+            output ?: error("Artifact archive did not contain an APK or AAB file.")
+        } finally {
+            zipFile.delete()
         }
-        zipFile.delete()
-        output ?: error("Artifact archive did not contain an APK or AAB file.")
     }
     fun downloadVerifiedArtifact(artifact: ArtifactDto) {
         if (!artifact.verified) { _ui.update { it.copy(errorMessage = "Download/install blocked: this artifact has not passed verification.") }; return }
@@ -1054,6 +1151,142 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val item = BuildQueueEntity("queue_${UUID.randomUUID()}", state.selectedProject?.id ?: "repo_$repo", state.buildAppName, state.buildType, repo, state.selectedBranch, state.buildAppName, state.buildPackageName, state.buildVersionName, state.buildVersionCode)
             db.buildQueueDao().upsert(item)
             _ui.update { it.copy(statusMessage = "Build added to persistent local queue. It will dispatch through GitHub Actions when Process Queue is selected.") }
+        }
+    }
+    fun enqueueAllProjects() {
+        viewModelScope.launch {
+            val state = _ui.value
+            val fallbackRepo = state.selectedRepo?.full_name.orEmpty()
+            val all = projects.value.filter { it.isGradleProject || it.githubRepo.isNotBlank() }
+            if (all.isEmpty()) {
+                _ui.update { it.copy(errorMessage = "No Gradle or GitHub projects available to queue.") }
+                return@launch
+            }
+            var added = 0
+            all.forEach { proj ->
+                val repo = proj.githubRepo.ifBlank { fallbackRepo }
+                if (repo.isNotBlank()) {
+                    val pkg = if (proj.packageName.matches(Regex("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+"))) proj.packageName else state.buildPackageName
+                    db.buildQueueDao().upsert(
+                        BuildQueueEntity(
+                            id = "queue_${UUID.randomUUID()}",
+                            projectId = proj.id,
+                            projectName = proj.name,
+                            buildType = state.buildType,
+                            githubRepo = repo,
+                            githubBranch = proj.githubBranch.ifBlank { state.selectedBranch.ifBlank { "main" } },
+                            appName = proj.name,
+                            packageName = pkg,
+                            versionName = state.buildVersionName,
+                            versionCode = state.buildVersionCode
+                        )
+                    )
+                    added++
+                }
+            }
+            loadQueue()
+            _ui.update {
+                if (added > 0) it.copy(statusMessage = "$added project(s) added to the batch build queue. Tap Process Next to start.", errorMessage = "")
+                else it.copy(errorMessage = "Select a GitHub repository first so queued projects have a build target.")
+            }
+        }
+    }
+    fun repairSelectedZipProject() {
+        val project = _ui.value.selectedProject ?: run {
+            _ui.update { it.copy(errorMessage = "Import or select a ZIP project first.") }
+            return
+        }
+        viewModelScope.launch {
+            _ui.update { it.copy(isBusy = true, errorMessage = "", statusMessage = "Inspecting & repairing '${project.name}'…") }
+            val result = withContext(Dispatchers.IO) {
+                repairEngine.inspectAndRepair(File(project.localPath), _ui.value.buildAppName.ifBlank { project.name }, _ui.value.buildPackageName.ifBlank { project.packageName })
+            }
+            result.onSuccess { report ->
+                val updated = project.copy(isGradleProject = report.isReadyForBuild, localPath = report.projectRoot.absolutePath)
+                db.projectDao().upsert(updated)
+                _ui.update { it.copy(isBusy = false, selectedProject = updated, repairReport = report, statusMessage = report.summary, errorMessage = "") }
+            }.onFailure { e ->
+                _ui.update { it.copy(isBusy = false, errorMessage = "Auto ZIP repair failed: ${e.message}") }
+            }
+        }
+    }
+    fun buildOfflineHtmlApk(appName: String, packageName: String) {
+        val project = _ui.value.selectedProject ?: run {
+            _ui.update { it.copy(errorMessage = "Import an .html file or HTML ZIP first.") }
+            return
+        }
+        viewModelScope.launch {
+            _ui.update { it.copy(isBusy = true, errorMessage = "", statusMessage = "Generating offline Android WebView APK project…") }
+            val result = withContext(Dispatchers.IO) {
+                repairEngine.createOfflineHtmlAndroidProject(File(project.localPath), appName.ifBlank { project.name }, packageName.ifBlank { project.packageName })
+            }
+            result.onSuccess { root ->
+                val safePkg = packageName.trim().ifBlank { project.packageName }
+                val safeName = appName.trim().ifBlank { project.name }
+                val generated = ProjectEntity(
+                    id = "html_apk_${UUID.randomUUID().toString().take(8)}",
+                    name = safeName,
+                    sourceType = "offline_html_apk",
+                    packageName = safePkg,
+                    localPath = root.absolutePath,
+                    isGradleProject = true,
+                    isHtmlProject = true,
+                    sizeBytes = root.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+                )
+                db.projectDao().upsert(generated)
+                _ui.update {
+                    it.copy(
+                        isBusy = false,
+                        selectedProject = generated,
+                        buildAppName = safeName,
+                        buildPackageName = safePkg,
+                        statusMessage = "Offline HTML Android project '$safeName' generated! Ready to build APK.",
+                        errorMessage = ""
+                    )
+                }
+            }.onFailure { e ->
+                _ui.update { it.copy(isBusy = false, errorMessage = "Offline HTML conversion failed: ${e.message}") }
+            }
+        }
+    }
+    fun createGitHubRepository(name: String, isPrivate: Boolean, description: String = "Created with SMFTA Apps Build", onCreated: () -> Unit = {}) {
+        val cleanName = name.trim().replace(Regex("\\s+"), "-")
+        if (cleanName.isBlank()) {
+            _ui.update { it.copy(errorMessage = "Enter a valid repository name.") }
+            return
+        }
+        viewModelScope.launch {
+            _ui.update { it.copy(isBusy = true, errorMessage = "", statusMessage = "Creating GitHub repository '$cleanName'…") }
+            runCatching {
+                val token = githubToken()
+                val created = withContext(Dispatchers.IO) {
+                    github.createRepo(auth(token), GitHubCreateRepoRequest(name = cleanName, description = description.trim().ifBlank { "Created with SMFTA Apps Build" }, private = isPrivate, autoInit = true))
+                }
+                val dto = RepoDto(
+                    id = created.id,
+                    name = created.name,
+                    full_name = created.fullName,
+                    default_branch = created.defaultBranch.ifBlank { "main" },
+                    isPrivate = created.isPrivate,
+                    html_url = created.htmlUrl
+                )
+                dto
+            }.onSuccess { dto ->
+                _ui.update {
+                    it.copy(
+                        isBusy = false,
+                        repos = listOf(dto) + it.repos.filterNot { r -> r.full_name == dto.full_name },
+                        selectedRepo = dto,
+                        selectedBranch = dto.default_branch,
+                        workflowInstalled = false,
+                        statusMessage = "Repository '${dto.full_name}' created & selected! Tap Generate APK (Auto) to push and build.",
+                        errorMessage = ""
+                    )
+                }
+                onCreated()
+            }.onFailure { e ->
+                _ui.update { it.copy(isBusy = false, errorMessage = "Create repository failed: ${githubError(e)}") }
+            }
         }
     }
     fun processNextQueueItem(onDispatched: () -> Unit = {}) {

@@ -139,6 +139,9 @@ fun BuildApkScreen(vm: MainViewModel, onBack: () -> Unit, onNavigate: (String) -
     val builds by vm.builds.collectAsState()
     var tokenInput by remember { mutableStateOf("") }
     var showRepoDialog by remember { mutableStateOf(false) }
+    var showCreateRepoDialog by remember { mutableStateOf(false) }
+    var newRepoName by remember { mutableStateOf("") }
+    var newRepoPrivate by remember { mutableStateOf(true) }
     var repoSearch by remember { mutableStateOf("") }
     var showAdvanced by remember { mutableStateOf(false) }
     var showInlineLogs by remember { mutableStateOf(false) }
@@ -469,7 +472,7 @@ fun BuildApkScreen(vm: MainViewModel, onBack: () -> Unit, onNavigate: (String) -
 
                         Spacer(Modifier.height(14.dp))
                         GradientButton(
-                            text = if (ui.isBusy) "DISPATCHING..." else "GENERATE APK",
+                            text = if (ui.isBusy) "AUTO-BUILDING..." else "GENERATE APK (AUTO)",
                             icon = Icons.Default.RocketLaunch,
                             enabled = !ui.isBusy,
                             accentStart = NeonOrangeGlow,
@@ -693,7 +696,7 @@ fun BuildApkScreen(vm: MainViewModel, onBack: () -> Unit, onNavigate: (String) -
                         }
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            "Requires .github/workflows/smfta-android-build.yml at repo root.",
+                            "Auto-installed/repaired on build. Requires .github/workflows/smfta-android-build.yml at repo root.",
                             fontSize = 12.sp,
                             color = TextSecondary
                         )
@@ -850,14 +853,62 @@ fun BuildApkScreen(vm: MainViewModel, onBack: () -> Unit, onNavigate: (String) -
             },
             confirmButton = {
                 TextButton(onClick = { showRepoDialog = false }) { Text("Close", color = NeonOrangeGlow) }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    showRepoDialog = false
+                    newRepoName = ui.selectedProject?.name?.lowercase()?.replace(Regex("[^a-z0-9-]"), "-")?.trim('-').orEmpty()
+                    showCreateRepoDialog = true
+                }) { Text("+ Create New Repo", color = EmeraldGreen) }
             }
         )
     }
-}
 
-@Composable
-fun CloudBuildScreen(vm: MainViewModel, onBack: () -> Unit, onNavigate: (String) -> Unit) {
-    BuildApkScreen(vm = vm, onBack = onBack, onNavigate = onNavigate)
+    if (showCreateRepoDialog) {
+        AlertDialog(
+            containerColor = SurfaceDark,
+            onDismissRequest = { showCreateRepoDialog = false },
+            title = { Text("Create GitHub Repository", color = TextPrimary) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = newRepoName,
+                        onValueChange = { newRepoName = it },
+                        label = { Text("Repository Name") },
+                        placeholder = { Text("my-android-app") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Private repository", color = TextPrimary, fontSize = 13.sp)
+                        Switch(checked = newRepoPrivate, onCheckedChange = { newRepoPrivate = it })
+                    }
+                    Text(
+                        "The new repository is initialized automatically and selected for your next APK build.",
+                        fontSize = 11.sp,
+                        color = TextSecondary
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !ui.isBusy && newRepoName.isNotBlank(),
+                    onClick = {
+                        vm.createGitHubRepository(newRepoName, newRepoPrivate) {
+                            showCreateRepoDialog = false
+                        }
+                    }
+                ) { Text("Create & Select", color = EmeraldGreen, fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCreateRepoDialog = false }) { Text("Cancel", color = TextSecondary) }
+            }
+        )
+    }
 }
 
 @Composable
@@ -1244,6 +1295,12 @@ fun BuildResultsScreen(vm: MainViewModel, onBack: () -> Unit, onNavigate: (Strin
     val ui by vm.ui.collectAsState()
     val ver = ui.verificationResult
     val isVerified = ver?.verified == true
+
+    LaunchedEffect(ui.activeBuild?.github_run_id, ui.activeBuild?.status, ui.activeArtifacts.size) {
+        if (ui.activeBuild?.status == "SUCCESS" && ver == null && ui.activeArtifacts.isNotEmpty() && !ui.isBusy) {
+            vm.verifyActiveBuild()
+        }
+    }
 
     NeonWaveBackdrop {
         Column(modifier = Modifier.fillMaxSize()) {

@@ -17,6 +17,12 @@ data class GitHubRepo(
     @SerializedName("html_url") val htmlUrl: String
 )
 data class GitHubBranch(val name: String, @SerializedName("protected") val isProtected: Boolean = false)
+data class GitHubCreateRepoRequest(
+    val name: String,
+    val description: String = "Created with SMFTA Apps Build",
+    val private: Boolean = true,
+    @SerializedName("auto_init") val autoInit: Boolean = true
+)
 data class GitHubDispatchInput(val ref: String, val inputs: Map<String, String>)
 data class GitHubWorkflowRun(
     val id: Long,
@@ -66,6 +72,7 @@ data class GitHubUpdateRefRequest(val sha: String, val force: Boolean = false)
 interface GitHubApi {
     @GET("user") suspend fun user(@Header("Authorization") auth: String, @Header("Accept") accept: String = ACCEPT): GitHubUser
     @GET("user/repos") suspend fun repos(@Header("Authorization") auth: String, @Header("Accept") accept: String = ACCEPT, @Query("per_page") perPage: Int = 100, @Query("sort") sort: String = "updated"): List<GitHubRepo>
+    @POST("user/repos") suspend fun createRepo(@Header("Authorization") auth: String, @Body body: GitHubCreateRepoRequest, @Header("Accept") accept: String = ACCEPT): GitHubRepo
     @GET("repos/{owner}/{repo}/branches") suspend fun branches(@Header("Authorization") auth: String, @Path("owner") owner: String, @Path("repo") repo: String, @Header("Accept") accept: String = ACCEPT, @Query("per_page") perPage: Int = 100): List<GitHubBranch>
     @GET("repos/{owner}/{repo}/actions/workflows") suspend fun workflows(@Header("Authorization") auth: String, @Path("owner") owner: String, @Path("repo") repo: String, @Header("Accept") accept: String = ACCEPT): GitHubWorkflowsResponse
     @POST("repos/{owner}/{repo}/actions/workflows/{workflow_id}/dispatches") suspend fun dispatch(@Header("Authorization") auth: String, @Path("owner") owner: String, @Path("repo") repo: String, @Path("workflow_id") workflowId: String, @Body body: GitHubDispatchInput, @Header("Accept") accept: String = ACCEPT): Response<Unit>
