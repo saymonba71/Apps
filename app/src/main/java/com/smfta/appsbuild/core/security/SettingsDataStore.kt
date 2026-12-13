@@ -19,7 +19,7 @@ data class AppSettings(
     val aiProvider: String = "gemini",
     val aiProviderId: String = "",
     val aiEndpointUrl: String = "",
-    val aiModelName: String = "gemini-2.5-flash",
+    val aiModelName: String = "gemini-3.5-flash-lite",
     val notificationsEnabled: Boolean = true
 )
 
@@ -48,7 +48,7 @@ class SettingsDataStore(private val context: Context) {
             aiProvider = p[AI_PROVIDER] ?: "gemini",
             aiProviderId = p[AI_PROVIDER_ID] ?: "",
             aiEndpointUrl = p[AI_ENDPOINT] ?: "",
-            aiModelName = p[AI_MODEL] ?: "gemini-2.5-flash",
+            aiModelName = p[AI_MODEL] ?: "gemini-3.5-flash-lite",
             notificationsEnabled = p[NOTIFICATIONS_ENABLED] ?: true
         )
     }

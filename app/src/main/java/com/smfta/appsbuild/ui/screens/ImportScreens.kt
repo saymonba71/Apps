@@ -271,12 +271,19 @@ fun WebsiteToApkScreen(vm: MainViewModel, onBack: () -> Unit, onNavigate: (Strin
                 NeonGlowCard(glowColor = CyanBlue, modifier = Modifier.fillMaxWidth()) {
                     Text("Generated Project: ${ui.selectedProject?.name}", style = MaterialTheme.typography.titleMedium)
                     if (ui.selectedRepo == null) {
-                        Text("Select a GitHub repository and branch. The generated Gradle project will be committed under the repository's android/ folder.", fontSize = 12.sp, color = TextSecondary)
-                        GradientButton("Connect GitHub", onClick = { onNavigate("github_connect") }, modifier = Modifier.fillMaxWidth())
-                        OutlinedButton(onClick = { onNavigate("repo_browser") }, modifier = Modifier.fillMaxWidth()) { Text("Choose Repository", color = CyanBlue) }
+                        Text("Select the exact GitHub repository and branch for this website app. The generated Gradle project will be committed under that repository's android/ folder.", fontSize = 12.sp, color = TextSecondary)
+                        Spacer(Modifier.height(6.dp))
+                        if (!ui.githubConnected) {
+                            GradientButton("Connect GitHub", onClick = { onNavigate("github_connect") }, modifier = Modifier.fillMaxWidth())
+                            Spacer(Modifier.height(6.dp))
+                        }
+                        GradientButton("Choose Target Repository", onClick = { onNavigate("repo_browser") }, accentStart = CyanBlue, accentEnd = ElectricPurple, modifier = Modifier.fillMaxWidth())
                     } else {
-                        Text("Target: ${ui.selectedRepo?.full_name} • ${ui.selectedBranch}", fontSize = 12.sp, color = TextSecondary)
+                        Text("Target Repo: ${ui.selectedRepo?.full_name} • ${ui.selectedBranch}", fontSize = 12.sp, color = EmeraldGreen)
+                        Spacer(Modifier.height(6.dp))
                         GradientButton("Push Android Project to GitHub", enabled = !ui.isBusy, onClick = { vm.pushSelectedProjectToGitHub() }, modifier = Modifier.fillMaxWidth())
+                        Spacer(Modifier.height(6.dp))
+                        OutlinedButton(onClick = { onNavigate("repo_browser") }, modifier = Modifier.fillMaxWidth()) { Text("Change Repository", color = CyanBlue) }
                     }
                     Spacer(Modifier.height(6.dp))
                     OutlinedButton(onClick = { onNavigate("build_config") }, modifier = Modifier.fillMaxWidth()) {

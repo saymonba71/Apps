@@ -946,9 +946,9 @@ fun AiProviderSettingsScreen(vm: MainViewModel, onBack: () -> Unit) {
 
     val defaultModels = remember {
         mapOf(
-            "gemini" to "gemini-2.5-flash",
+            "gemini" to "gemini-3.5-flash-lite",
             "groq" to "llama-3.3-70b-versatile",
-            "openrouter" to "google/gemini-2.5-flash",
+            "openrouter" to "google/gemini-3.5-flash-lite",
             "openai" to "gpt-4.1-mini",
             "custom" to ""
         )
@@ -961,14 +961,14 @@ fun AiProviderSettingsScreen(vm: MainViewModel, onBack: () -> Unit) {
         mutableStateOf(
             settings.aiModelName.takeIf { it.isNotBlank() && provider == settings.aiProvider.lowercase() }
                 ?: defaultModels[provider]
-                ?: "gemini-2.5-flash"
+                ?: "gemini-3.5-flash-lite"
         )
     }
     var apiKey by remember { mutableStateOf("") }
     LaunchedEffect(Unit) { vm.loadAiProviders() }
 
     val autoProfileName = when (provider) {
-        "gemini" -> "Gemini (${model.ifBlank { "gemini-2.5-flash" }})"
+        "gemini" -> "Gemini (${model.ifBlank { "gemini-3.5-flash-lite" }})"
         "groq" -> "Groq (${model.ifBlank { "llama-3.3-70b-versatile" }})"
         "openrouter" -> "OpenRouter"
         "openai" -> "OpenAI"
@@ -1007,7 +1007,13 @@ fun AiProviderSettingsScreen(vm: MainViewModel, onBack: () -> Unit) {
                         if (provider == "gemini") {
                             Spacer(Modifier.height(8.dp))
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                items(listOf("gemini-2.5-flash" to "Flash (Fast)", "gemini-2.5-pro" to "Pro")) { (m, label) ->
+                                items(
+                                    listOf(
+                                        "gemini-3.5-flash-lite" to "3.5 Flash Lite",
+                                        "gemini-2.5-flash" to "2.5 Flash",
+                                        "gemini-2.5-pro" to "2.5 Pro"
+                                    )
+                                ) { (m, label) ->
                                     FilterChip(
                                         selected = model == m,
                                         onClick = { model = m },

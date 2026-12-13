@@ -797,7 +797,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             runCatching { withContext(Dispatchers.IO) { generateWebViewProject(appName, packageName, websiteUrl) } }
                 .onSuccess { (project, dir) ->
                     db.projectDao().upsert(project)
-                    _ui.update { it.copy(isBusy = false, selectedProject = project, buildAppName = appName, buildPackageName = packageName, statusMessage = "Generated Android Gradle project at ${dir.absolutePath}. Link a GitHub repository and push the generated project before starting a cloud build.") }
+                    _ui.update {
+                        it.copy(
+                            isBusy = false,
+                            selectedProject = project,
+                            selectedRepo = null,
+                            selectedBranch = "main",
+                            workflowInstalled = null,
+                            buildAppName = appName,
+                            buildPackageName = packageName,
+                            statusMessage = "Generated Android Gradle project for your link at ${dir.absolutePath}. Choose the exact GitHub repository you want to link, then push & build."
+                        )
+                    }
                     onDone()
                 }.onFailure { e -> _ui.update { it.copy(isBusy = false, errorMessage = "Website project generation failed: ${e.message}") } }
         }
@@ -896,8 +907,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
 
     private fun generateWebViewProject(appName: String, packageName: String, rawUrl: String): Pair<ProjectEntity, File> {
-        val uri = Uri.parse(rawUrl.trim())
+        val trimmedInput = rawUrl.trim()
+        val normalizedUrl = when {
+            trimmedInput.startsWith("https://", ignoreCase = true) -> trimmedInput
+            trimmedInput.startsWith("http://", ignoreCase = true) -> error("Enter a valid HTTPS website URL. HTTP websites are blocked.")
+            else -> "https://$trimmedInput"
+        }
+        val uri = Uri.parse(normalizedUrl)
         require(uri.scheme == "https" && !uri.host.isNullOrBlank() && uri.userInfo == null) { "Enter a valid HTTPS website URL. HTTP websites are blocked." }
+        val safeKotlinUrl = normalizedUrl
+            .replace("\\", "\\\\")
+            .replace("\"", "\\\"")
+            .replace("$", "\\$")
         require(packageName.matches(Regex("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+"))) { "Invalid Android package name." }
         require(appName.isNotBlank()) { "App name is required." }
         val id = "web_${UUID.randomUUID().toString().take(10)}"
@@ -1041,7 +1062,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     web.settings.allowContentAccess = false
                     web.settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
                     setContentView(web)
-                    web.loadUrl("$rawUrl")
+                    web.loadUrl("$safeKotlinUrl")
                 }
             }
         """.trimIndent() + "\n"
@@ -1809,7 +1830,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val savedSettings = json.optJSONObject("settings")
                 if (savedSettings != null) {
                     if (settings.value.aiProviderId.isBlank()) {
-                        settingsStore.setAiSettings(savedSettings.optString("aiProvider", "gemini"), savedSettings.optString("aiEndpointUrl"), savedSettings.optString("aiModelName", "gemini-2.5-flash"))
+                        settingsStore.setAiSettings(savedSettings.optString("aiProvider", "gemini"), savedSettings.optString("aiEndpointUrl"), savedSettings.optString("aiModelName", "gemini-3.5-flash-lite"))
                     }
                     settingsStore.setNotificationsEnabled(savedSettings.optBoolean("notificationsEnabled", true))
                 }
