@@ -83,7 +83,8 @@ data class UiState(
     val workflowInstalled: Boolean? = null,
     val githubConnected: Boolean = false,
     val repairReport: ProjectRepairReport? = null,
-    val autoRepairAttempts: Int = 0
+    val autoRepairAttempts: Int = 0,
+    val availableAiModels: List<String> = emptyList()
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -696,7 +697,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private suspend fun aiConfig(): AiProviderClient.Config {
-        val s = settings.value
+        val s = settingsStore.settingsFlow.first()
         val activeId = s.aiProviderId
         if (activeId.isNotBlank()) {
             val provider = db.aiProviderDao().getById(activeId) ?: error("Active AI provider profile was not found. Select or add a provider.")
@@ -709,19 +710,75 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return AiProviderClient.Config(s.aiProvider, s.aiEndpointUrl, s.aiModelName, legacyKey)
     }
 
+    fun fetchLiveAiModels(provider: String, endpoint: String, apiKey: String) {
+        viewModelScope.launch {
+            _ui.update { it.copy(isBusy = true, errorMessage = "", aiTestMessage = "") }
+            runCatching {
+                require(apiKey.isNotBlank()) { "Paste your API key first to load live models." }
+                withContext(Dispatchers.IO) { ai.fetchModels(provider, endpoint.trim(), apiKey.trim()) }
+            }.onSuccess { models ->
+                if (models.isEmpty()) {
+                    _ui.update { it.copy(isBusy = false, availableAiModels = emptyList(), errorMessage = "No compatible chat/code models returned by this provider.") }
+                } else {
+                    _ui.update { it.copy(isBusy = false, availableAiModels = models, aiTestMessage = "Loaded ${models.size} live models from ${provider.uppercase()}. Pick one and tap Save & Activate.") }
+                }
+            }.onFailure { e ->
+                _ui.update { it.copy(isBusy = false, errorMessage = "Failed to load models: ${e.message}") }
+            }
+        }
+    }
+
     fun saveAndTestAi(providerName: String, provider: String, endpoint: String, model: String, apiKey: String) {
         viewModelScope.launch {
             _ui.update { it.copy(isBusy = true, errorMessage = "", aiTestMessage = "") }
             runCatching {
-                require(providerName.isNotBlank() && apiKey.isNotBlank() && model.isNotBlank()) { "Provider name, API key and model are required." }
+                val cleanName = providerName.trim()
+                val cleanEndpoint = endpoint.trim()
+                val cleanKey = apiKey.trim()
+                var activeModel = model.trim()
+                require(cleanName.isNotBlank() && cleanKey.isNotBlank() && activeModel.isNotBlank()) { "Provider name, API key and model are required." }
+
+                val probePrompt = "Reply with exactly: SMFTA AI connection verified."
+                val probeSystem = "You are a connectivity test. Reply exactly as requested."
+                var autoSwitchedFrom: String? = null
+
+                val reply = try {
+                    withContext(Dispatchers.IO) {
+                        ai.complete(AiProviderClient.Config(provider, cleanEndpoint, activeModel, cleanKey), probePrompt, probeSystem)
+                    }
+                } catch (firstError: Exception) {
+                    if (ai.isModelUnavailableError(firstError)) {
+                        val liveModels = withContext(Dispatchers.IO) { ai.fetchModels(provider, cleanEndpoint, cleanKey) }
+                        val fallback = liveModels.firstOrNull { it != activeModel }
+                            ?: throw firstError
+                        autoSwitchedFrom = activeModel
+                        activeModel = fallback
+                        _ui.update { it.copy(availableAiModels = liveModels) }
+                        withContext(Dispatchers.IO) {
+                            ai.complete(AiProviderClient.Config(provider, cleanEndpoint, activeModel, cleanKey), probePrompt, probeSystem)
+                        }
+                    } else {
+                        throw firstError
+                    }
+                }
+
+                // Only save & mark ACTIVE after the live API test succeeds
                 val id = "ai_${UUID.randomUUID().toString().take(12)}"
-                db.aiProviderDao().upsert(AiProviderEntity(id, providerName.trim(), provider, endpoint.trim(), model.trim()))
-                tokenStore.saveSecret(tokenStore.aiProviderKey(id), apiKey.trim())
-                settingsStore.setAiSettings(provider, endpoint.trim(), model.trim())
+                val finalName = if (autoSwitchedFrom != null) "${provider.uppercase()} ($activeModel)" else cleanName
+                db.aiProviderDao().upsert(AiProviderEntity(id, finalName, provider, cleanEndpoint, activeModel))
+                tokenStore.saveSecret(tokenStore.aiProviderKey(id), cleanKey)
+                settingsStore.setAiSettings(provider, cleanEndpoint, activeModel)
                 settingsStore.setActiveAiProvider(id)
-                withContext(Dispatchers.IO) { ai.complete(AiProviderClient.Config(provider, endpoint.trim(), model.trim(), apiKey.trim()), "Reply with exactly: SMFTA AI connection verified.", "You are a connectivity test. Reply exactly as requested.") }
-            }.onSuccess { text -> _ui.update { it.copy(isBusy = false, aiTestMessage = "Provider responded: ${text.take(300)}") } }
-                .onFailure { e -> _ui.update { it.copy(isBusy = false, errorMessage = "AI provider error: ${e.message}") } }
+                Triple(reply, activeModel, autoSwitchedFrom)
+            }.onSuccess { (text, finalModel, switchedFrom) ->
+                val note = if (switchedFrom != null) {
+                    "Auto-switched from unavailable model '$switchedFrom' to '$finalModel'. "
+                } else ""
+                _ui.update { it.copy(isBusy = false, aiTestMessage = "${note}Verified & Active ($finalModel): ${text.take(200)}", errorMessage = "") }
+                loadAiProviders()
+            }.onFailure { e ->
+                _ui.update { it.copy(isBusy = false, errorMessage = "Not saved — ${e.message}") }
+            }
         }
     }
     fun analyzeWithAi(logs: String, filePath: String, fileContent: String) {
@@ -1383,9 +1440,39 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val provider = db.aiProviderDao().getById(id) ?: error("Provider not found.")
                 val key = tokenStore.readSecret(tokenStore.aiProviderKey(id)).orEmpty()
                 require(key.isNotBlank()) { "Provider API key is missing." }
-                withContext(Dispatchers.IO) { ai.complete(AiProviderClient.Config(provider.providerType, provider.baseUrl, provider.modelName, key), "Reply with exactly: OK", "Reply exactly with OK.") }
-            }.onSuccess { reply -> _ui.update { state -> state.copy(isBusy = false, aiTestMessage = "Provider response: ${reply.take(100)}") } }
-                .onFailure { error -> _ui.update { state -> state.copy(isBusy = false, errorMessage = error.message ?: "Provider test failed.") } }
+                var activeModel = provider.modelName
+                var switchedFrom: String? = null
+                val reply = try {
+                    withContext(Dispatchers.IO) {
+                        ai.complete(AiProviderClient.Config(provider.providerType, provider.baseUrl, activeModel, key), "Reply with exactly: OK", "Reply exactly with OK.")
+                    }
+                } catch (firstError: Exception) {
+                    if (ai.isModelUnavailableError(firstError)) {
+                        val liveModels = withContext(Dispatchers.IO) { ai.fetchModels(provider.providerType, provider.baseUrl, key) }
+                        val fallback = liveModels.firstOrNull { it != activeModel } ?: throw firstError
+                        switchedFrom = activeModel
+                        activeModel = fallback
+                        val res = withContext(Dispatchers.IO) {
+                            ai.complete(AiProviderClient.Config(provider.providerType, provider.baseUrl, activeModel, key), "Reply with exactly: OK", "Reply exactly with OK.")
+                        }
+                        db.aiProviderDao().upsert(provider.copy(modelName = activeModel))
+                        if (settingsStore.settingsFlow.first().aiProviderId == id) {
+                            settingsStore.setAiSettings(provider.providerType, provider.baseUrl, activeModel)
+                        }
+                        _ui.update { it.copy(availableAiModels = liveModels) }
+                        res
+                    } else {
+                        throw firstError
+                    }
+                }
+                Triple(reply, activeModel, switchedFrom)
+            }.onSuccess { (reply, modelUsed, switchedFrom) ->
+                val note = if (switchedFrom != null) "Switched from '$switchedFrom' to '$modelUsed'. " else ""
+                _ui.update { state -> state.copy(isBusy = false, aiTestMessage = "${note}Provider OK ($modelUsed): ${reply.take(100)}") }
+                loadAiProviders()
+            }.onFailure { error ->
+                _ui.update { state -> state.copy(isBusy = false, errorMessage = error.message ?: "Provider test failed.") }
+            }
         }
     }
 

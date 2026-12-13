@@ -1006,8 +1006,8 @@ fun AiProviderSettingsScreen(vm: MainViewModel, onBack: () -> Unit) {
                         }
                         if (provider == "gemini") {
                             Spacer(Modifier.height(8.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                listOf("gemini-2.5-flash" to "Flash (Fast)", "gemini-2.5-pro" to "Pro").forEach { (m, label) ->
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                items(listOf("gemini-2.5-flash" to "Flash (Fast)", "gemini-2.5-pro" to "Pro")) { (m, label) ->
                                     FilterChip(
                                         selected = model == m,
                                         onClick = { model = m },
@@ -1017,8 +1017,14 @@ fun AiProviderSettingsScreen(vm: MainViewModel, onBack: () -> Unit) {
                             }
                         } else if (provider == "groq") {
                             Spacer(Modifier.height(8.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                listOf("llama-3.3-70b-versatile" to "Llama 3.3 70B", "llama-3.1-8b-instant" to "Llama 3.1 8B Fast").forEach { (m, label) ->
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                items(
+                                    listOf(
+                                        "llama-3.3-70b-versatile" to "Llama 3.3 70B",
+                                        "llama-3.1-8b-instant" to "Llama 3.1 8B Fast",
+                                        "openai/gpt-oss-120b" to "GPT-OSS 120B"
+                                    )
+                                ) { (m, label) ->
                                     FilterChip(
                                         selected = model == m,
                                         onClick = { model = m },
@@ -1036,37 +1042,51 @@ fun AiProviderSettingsScreen(vm: MainViewModel, onBack: () -> Unit) {
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth()
                             )
-                            Spacer(Modifier.height(8.dp))
-                            OutlinedTextField(
-                                value = model,
-                                onValueChange = { model = it },
-                                label = { Text("Model Name") },
-                                placeholder = { Text("e.g. gpt-4o-mini") },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth()
-                            )
                         }
 
-                        if (provider != "custom") {
-                            Spacer(Modifier.height(6.dp))
-                            Text(
-                                "Active Model: ${model.ifBlank { defaultModels[provider].orEmpty() }}",
-                                fontSize = 11.sp,
-                                color = EmeraldGreen,
-                                fontWeight = FontWeight.SemiBold
-                            )
+                        if (ui.availableAiModels.isNotEmpty()) {
+                            Spacer(Modifier.height(8.dp))
+                            Text("Live Models from API", fontSize = 11.sp, color = CyanBlue, fontWeight = FontWeight.SemiBold)
+                            Spacer(Modifier.height(4.dp))
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                items(ui.availableAiModels) { liveModel ->
+                                    FilterChip(
+                                        selected = model == liveModel,
+                                        onClick = { model = liveModel },
+                                        label = { Text(liveModel, fontSize = 11.sp, maxLines = 1) }
+                                    )
+                                }
+                            }
                         }
+
+                        Spacer(Modifier.height(8.dp))
+                        OutlinedTextField(
+                            value = model,
+                            onValueChange = { model = it },
+                            label = { Text("Model Name (or pick above)") },
+                            placeholder = { Text(defaultModels[provider].orEmpty().ifBlank { "e.g. gpt-4o-mini" }) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
 
                         Spacer(Modifier.height(10.dp))
                         OutlinedTextField(
                             value = apiKey,
                             onValueChange = { apiKey = it },
                             label = { Text("Paste API Key") },
-                            placeholder = { Text(if (provider == "gemini") "AIza..." else "sk-...") },
+                            placeholder = { Text(if (provider == "gemini") "AIza..." else if (provider == "groq") "gsk_..." else "sk-...") },
                             visualTransformation = PasswordVisualTransformation(),
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
+                        Spacer(Modifier.height(8.dp))
+                        OutlinedButton(
+                            onClick = { vm.fetchLiveAiModels(provider, endpoint.trim(), apiKey.trim()) },
+                            enabled = !ui.isBusy && apiKey.isNotBlank() && (provider != "custom" || endpoint.startsWith("https://", true)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Fetch Live Models")
+                        }
                         if (ui.aiTestMessage.isNotBlank()) {
                             Spacer(Modifier.height(6.dp))
                             Text(ui.aiTestMessage, color = EmeraldGreen, fontSize = 12.sp)
@@ -1080,15 +1100,19 @@ fun AiProviderSettingsScreen(vm: MainViewModel, onBack: () -> Unit) {
                             apiKey.isNotBlank() &&
                             model.isNotBlank() &&
                             (provider != "custom" || endpoint.startsWith("https://", true))
+                        LaunchedEffect(ui.aiTestMessage) {
+                            if (ui.aiTestMessage.contains("Verified & Active")) {
+                                apiKey = ""
+                            }
+                        }
                         GradientButton(
-                            text = if (ui.isBusy) "Saving & Testing…" else "Save & Activate",
+                            text = if (ui.isBusy) "Verifying…" else "Verify & Activate",
                             icon = Icons.Default.CloudDone,
                             enabled = canSave,
                             accentStart = NeonOrangeGlow,
                             accentEnd = ElectricPurple,
                             onClick = {
                                 vm.saveAndTestAi(autoProfileName, provider, endpoint.trim(), model.trim(), apiKey.trim())
-                                apiKey = ""
                             },
                             modifier = Modifier.fillMaxWidth()
                         )

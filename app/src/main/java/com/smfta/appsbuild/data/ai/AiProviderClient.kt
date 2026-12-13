@@ -20,6 +20,114 @@ class AiProviderClient(
 ) {
     data class Config(val provider: String, val endpoint: String, val model: String, val apiKey: String)
 
+    fun isModelUnavailableError(error: Throwable): Boolean {
+        val msg = error.message.orEmpty().lowercase()
+        return msg.contains("404") ||
+            msg.contains("decommissioned") ||
+            msg.contains("not found") ||
+            msg.contains("does not exist") ||
+            msg.contains("not supported") ||
+            msg.contains("deprecated")
+    }
+
+    /**
+     * Fetches live available chat/code model IDs directly from the provider API
+     * using the user's API key so deprecated or removed models are never forced.
+     */
+    fun fetchModels(provider: String, endpoint: String, apiKey: String): List<String> {
+        val key = apiKey.trim()
+        require(key.isNotBlank()) { "API key is required to load live models." }
+        val p = provider.lowercase().trim()
+        val cleanEndpoint = endpoint.trim().trimEnd('/')
+        val isGemini = p.contains("gemini") || cleanEndpoint.contains("generativelanguage.googleapis.com", ignoreCase = true)
+
+        val request = Request.Builder().get()
+        val url: String = if (isGemini) {
+            val base = cleanEndpoint.ifBlank { "https://generativelanguage.googleapis.com/v1beta" }
+                .substringBefore("/models")
+            val parsed = "$base/models".toHttpUrlOrNull() ?: error("Invalid Gemini endpoint: $base")
+            parsed.newBuilder().addQueryParameter("key", key).build().toString()
+        } else {
+            val base = cleanEndpoint.ifBlank {
+                when {
+                    p.contains("groq") -> "https://api.groq.com/openai/v1"
+                    p.contains("openrouter") -> "https://openrouter.ai/api/v1"
+                    else -> "https://api.openai.com/v1"
+                }
+            }.removeSuffix("/chat/completions")
+            request.header("Authorization", "Bearer $key")
+            "$base/models"
+        }
+
+        val response = http.newCall(request.url(url).build()).execute()
+        response.use { res ->
+            val raw = res.body?.string().orEmpty()
+            if (!res.isSuccessful) {
+                throw IllegalStateException(formatHttpError(res.code, res.message, raw))
+            }
+            val json = JSONObject(raw)
+            if (isGemini) {
+                val arr = json.optJSONArray("models") ?: return emptyList()
+                val models = mutableListOf<String>()
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val methods = obj.optJSONArray("supportedGenerationMethods")
+                    val supportsGenerate = methods == null || (0 until methods.length()).any {
+                        methods.optString(it).equals("generateContent", ignoreCase = true)
+                    }
+                    if (!supportsGenerate) continue
+                    val name = obj.optString("name").removePrefix("models/").trim()
+                    if (name.startsWith("gemini", ignoreCase = true) &&
+                        !name.contains("embedding", ignoreCase = true) &&
+                        !name.contains("imagen", ignoreCase = true) &&
+                        !name.contains("tts", ignoreCase = true) &&
+                        !name.contains("audio", ignoreCase = true)
+                    ) {
+                        models += name
+                    }
+                }
+                return models.distinct().sortedWith(
+                    compareByDescending<String> { it.contains("flash", ignoreCase = true) }
+                        .thenByDescending { it }
+                )
+            } else {
+                val arr = json.optJSONArray("data") ?: return emptyList()
+                val models = mutableListOf<String>()
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val id = obj.optString("id").trim()
+                    if (id.isBlank()) continue
+                    val lower = id.lowercase()
+                    val isNonChat = lower.contains("whisper") ||
+                        lower.contains("tts") ||
+                        lower.contains("embed") ||
+                        lower.contains("guard") ||
+                        lower.contains("moderation") ||
+                        lower.contains("dall-e")
+                    if (!isNonChat) models += id
+                }
+                return models.distinct().sorted()
+            }
+        }
+    }
+
+    private fun formatHttpError(code: Int, message: String, raw: String): String {
+        val parsed = runCatching {
+            val obj = JSONObject(raw)
+            obj.optJSONObject("error")?.optString("message")
+                ?.takeIf { it.isNotBlank() }
+                ?: obj.optString("error").takeIf { it.isNotBlank() }
+                ?: obj.optString("message").takeIf { it.isNotBlank() }
+        }.getOrNull() ?: raw.take(300)
+        val hint = when (code) {
+            401, 403 -> "Invalid or unauthorized API key. Check your key and permissions."
+            404 -> "Model not found or removed by provider. Tap 'Fetch Live Models' to pick an active model."
+            429 -> "Rate limit or quota exceeded. Wait a moment or switch models."
+            else -> ""
+        }
+        return listOf("HTTP $code $message", parsed, hint).filter { it.isNotBlank() }.joinToString(" • ")
+    }
+
     fun complete(
         config: Config,
         prompt: String,
@@ -87,14 +195,7 @@ class AiProviderClient(
         response.use { res ->
             val raw = res.body?.string().orEmpty()
             if (!res.isSuccessful) {
-                val message = runCatching {
-                    val obj = JSONObject(raw)
-                    obj.optJSONObject("error")?.optString("message")
-                        ?.takeIf { it.isNotBlank() }
-                        ?: obj.optString("error").takeIf { it.isNotBlank() }
-                        ?: obj.optString("message").takeIf { it.isNotBlank() }
-                }.getOrNull()
-                throw IllegalStateException("${res.code} ${res.message}: ${message ?: raw.take(400)}")
+                throw IllegalStateException(formatHttpError(res.code, res.message, raw))
             }
             val json = JSONObject(raw)
             return if (isGemini) {
