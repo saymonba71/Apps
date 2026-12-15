@@ -192,7 +192,7 @@ fun ApkLibraryScreen(vm: MainViewModel, onBack: () -> Unit) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                         if (localFile != null && art.artifactType.equals("apk", true)) {
                             OutlinedButton(
-                                onClick = { vm.apkDownloader.launchApkInstaller(localFile) },
+                                onClick = { vm.installDownloadedApk(localFile) },
                                 modifier = Modifier.weight(1f)
                             ) {
                                 Text("Install", color = EmeraldGreen, fontSize = 12.sp)

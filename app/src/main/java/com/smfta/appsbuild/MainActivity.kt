@@ -11,6 +11,7 @@ import com.smfta.appsbuild.data.drive.GoogleDriveAuth
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.*
@@ -84,7 +85,7 @@ class MainActivity : ComponentActivity() {
                     NavHost(
                         navController = navController,
                         startDestination = Screen.Splash.route,
-                        modifier = Modifier.padding(innerPadding)
+                        modifier = Modifier.padding(innerPadding).then(if (!showBottomBar) Modifier.navigationBarsPadding() else Modifier)
                     ) {
                         composable(Screen.Splash.route) {
                             SplashScreen(
