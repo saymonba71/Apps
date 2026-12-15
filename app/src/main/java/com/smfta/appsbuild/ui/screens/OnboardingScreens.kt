@@ -74,6 +74,9 @@ fun OnboardingScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(GraphiteBlack)
+            .statusBarsPadding()
+            .displayCutoutPadding()
+            .navigationBarsPadding()
             .padding(24.dp),
         verticalArrangement = Arrangement.SpaceBetween
     ) {

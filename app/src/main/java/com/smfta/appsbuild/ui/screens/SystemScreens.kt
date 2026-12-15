@@ -92,7 +92,10 @@ fun UserProfileScreen(vm: MainViewModel, onBack: () -> Unit, onNavigate: (String
             // Header
             item {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .statusBarsPadding()
+                        .displayCutoutPadding(),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Box(
@@ -442,6 +445,8 @@ fun SettingsScreen(vm: MainViewModel, onBack: () -> Unit, onNavigate: (String) -
     val successBuilds = builds.count { it.status.equals("SUCCESS", true) }
     val successRate = if (totalBuilds > 0) "${"%.1f".format(successBuilds * 100f / totalBuilds)}%" else "—"
 
+    LaunchedEffect(Unit) { vm.refreshStorageStats() }
+
     NeonWaveBackdrop {
         Column(modifier = Modifier.fillMaxSize()) {
             SmftaBrandHeader(
@@ -525,6 +530,7 @@ fun SettingsScreen(vm: MainViewModel, onBack: () -> Unit, onNavigate: (String) -
                         contentPadding = PaddingValues(14.dp)
                     ) {
                         SettingsGroupHeader(Icons.Default.Bolt, "App Preferences", NeonOrangeGlow)
+                        SettingsRowItem(Icons.Default.Apps, "All Systems Hub", "30+ Tools") { onNavigate("systems_hub") }
                         SettingsRowItem(Icons.Default.Palette, "Branding Studio", "Icon & Splash") { onNavigate("branding_studio") }
                         SettingsRowItem(Icons.Default.Queue, "Build Queue", "${ui.buildQueue.size} Queued") { onNavigate("build_queue") }
                         SettingsRowItem(Icons.Default.Notifications, "Notifications", if (unreadCount > 0) "$unreadCount Unread" else "Alerts") { onNavigate("notifications") }
@@ -636,6 +642,42 @@ fun SettingsScreen(vm: MainViewModel, onBack: () -> Unit, onNavigate: (String) -
                         SettingsRowItem(Icons.Default.Security, "Security & Encryption", "AES-256") { onNavigate("security_privacy") }
                         SettingsRowItem(Icons.Default.MonitorHeart, "System Diagnostics", "Verify") { onNavigate("system_diagnostics") }
                         SettingsRowItem(Icons.Default.Person, "User Profile", "Manage") { onNavigate("user_profile") }
+                    }
+                }
+
+                // Storage & Cache Manager
+                item {
+                    NeonSpectrumCard(
+                        startColor = CyanBlue,
+                        endColor = EmeraldGreen,
+                        contentPadding = PaddingValues(14.dp)
+                    ) {
+                        SettingsGroupHeader(Icons.Default.Storage, "Storage & Cache Manager", CyanBlue)
+                        val projMb = "%.2f MB".format(ui.projectsDiskBytes / (1024f * 1024f))
+                        val artMb = "%.2f MB".format(ui.artifactsDiskBytes / (1024f * 1024f))
+                        val cacheKb = "${ui.tempCacheBytes / 1024} KB"
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                            SettingsHeroStat(Icons.Default.FolderZip, "Projects", projMb, NeonOrangeGlow)
+                            SettingsHeroStat(Icons.Default.Inventory2, "APKs", artMb, EmeraldGreen)
+                            SettingsHeroStat(Icons.Default.Cached, "Temp Cache", cacheKb, CyanBlue)
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            OutlinedButton(
+                                onClick = { vm.refreshStorageStats() },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Text("Refresh", color = CyanBlue, fontSize = 11.sp)
+                            }
+                            OutlinedButton(
+                                onClick = { vm.clearTempCache() },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Text("Clear Temp Cache", color = NeonOrangeGlow, fontSize = 11.sp)
+                            }
+                        }
                     }
                 }
 

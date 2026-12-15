@@ -631,6 +631,11 @@ fun BuildApkScreen(vm: MainViewModel, onBack: () -> Unit, onNavigate: (String) -
                     }
                 }
 
+                // 10-Stage Master Build Pipeline Stepper
+                item {
+                    MasterPipelineCard(ui = ui)
+                }
+
                 // Local Gradle Source Push Card when a local ZIP/Web project is selected
                 val selectedLocalProject = ui.selectedProject
                 if (selectedLocalProject != null && selectedLocalProject.sourceType != "github" && selectedLocalProject.isGradleProject) {
@@ -638,7 +643,7 @@ fun BuildApkScreen(vm: MainViewModel, onBack: () -> Unit, onNavigate: (String) -
                         NeonGlowCard(glowColor = ElectricPurple, modifier = Modifier.fillMaxWidth()) {
                             Text("Local Gradle Source Ready", style = MaterialTheme.typography.titleMedium)
                             Text(
-                                "Push '${selectedLocalProject.name}' to your selected repo's android/ folder before building.",
+                                "Push '${selectedLocalProject.name}' (${selectedLocalProject.fileCount} files) to your selected repo's android/ folder before building.",
                                 fontSize = 12.sp,
                                 color = TextSecondary
                             )
@@ -652,6 +657,15 @@ fun BuildApkScreen(vm: MainViewModel, onBack: () -> Unit, onNavigate: (String) -
                                 onClick = { vm.pushSelectedProjectToGitHub() },
                                 modifier = Modifier.fillMaxWidth()
                             )
+                            Spacer(Modifier.height(6.dp))
+                            OutlinedButton(
+                                onClick = { onNavigate("file_explorer") },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(Icons.Default.FolderOpen, contentDescription = null, tint = CyanBlue, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Browse Project Files", color = CyanBlue, fontSize = 12.sp)
+                            }
                         }
                     }
                 }
@@ -963,6 +977,11 @@ fun LiveBuildLogsScreen(vm: MainViewModel, onBack: () -> Unit, onNavigate: (Stri
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                // Live 10-Stage Pipeline Tracker with expandable GitHub Actions steps
+                item {
+                    MasterPipelineCard(ui = ui)
+                }
+
                 // Hero Live Build Progress Card (Image 3)
                 item {
                     NeonSpectrumCard(

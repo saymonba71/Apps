@@ -2,15 +2,21 @@ package com.smfta.appsbuild.ui.screens
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.smfta.appsbuild.ui.theme.*
@@ -83,6 +89,7 @@ fun ZipImportScreen(vm: MainViewModel, onBack: () -> Unit, onNavigate: (String) 
         accent = NeonOrange,
         note = "Select a .zip archive (max 50 MB). SMFTA validates PK headers, prevents path traversal, and detects build.gradle / index.html.",
         onBack = onBack,
+        onBrowseFiles = { onNavigate("file_explorer") },
         onNext = { onNavigate("build_config") }
     )
 }
@@ -98,6 +105,7 @@ fun HtmlImportScreen(vm: MainViewModel, onBack: () -> Unit, onNavigate: (String)
         accent = EmeraldGreen,
         note = "HTML projects are rendered in an isolated WebView inside Live Preview. Note: HTML preview is not a compiled Android APK.",
         onBack = onBack,
+        onBrowseFiles = { onNavigate("file_explorer") },
         onNext = { onNavigate("live_preview") }
     )
 }
@@ -142,6 +150,7 @@ private fun SingleFormatImportScreen(
     accent: Color,
     note: String,
     onBack: () -> Unit,
+    onBrowseFiles: (() -> Unit)? = null,
     onNext: () -> Unit
 ) {
     val ui by vm.ui.collectAsState()
@@ -198,6 +207,18 @@ private fun SingleFormatImportScreen(
                             Text("Generate Offline Android APK Project", color = CyanBlue)
                         }
                     }
+                    if (onBrowseFiles != null && ui.selectedProject != null && expectedExt in setOf("zip", "html")) {
+                        Spacer(Modifier.height(8.dp))
+                        val fCount = ui.selectedProject?.fileCount ?: 0
+                        OutlinedButton(
+                            onClick = onBrowseFiles,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Default.FolderOpen, contentDescription = null, tint = NeonOrangeGlow, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (fCount > 0) "Browse Extracted Files ($fCount files)" else "Browse Extracted Files", color = NeonOrangeGlow)
+                        }
+                    }
                     Spacer(Modifier.height(10.dp))
                     GradientButton(text = "Open Build Studio / Next", onClick = onNext, modifier = Modifier.fillMaxWidth())
                 }
@@ -220,79 +241,122 @@ fun WebsiteToApkScreen(vm: MainViewModel, onBack: () -> Unit, onNavigate: (Strin
     var websiteUrl by remember { mutableStateOf("https://") }
     var appName by remember { mutableStateOf("My Web App") }
     var packageName by remember { mutableStateOf("com.smfta.webapp") }
+    var customIconUri by remember { mutableStateOf<android.net.Uri?>(null) }
+    val iconPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            customIconUri = uri
+            vm.pickBrandingIcon(uri)
+        }
+    }
 
     Column(modifier = Modifier.fillMaxSize().background(GraphiteBlack)) {
         SmftaTopBar("Website to APK", "Generate Android Gradle WebView Project", onBack = onBack)
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            NeonGlowCard(glowColor = EmeraldGreen, modifier = Modifier.fillMaxWidth()) {
-                OutlinedTextField(
-                    value = websiteUrl,
-                    onValueChange = { websiteUrl = it },
-                    label = { Text("Website URL (https://...)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Spacer(Modifier.height(10.dp))
-                OutlinedTextField(
-                    value = appName,
-                    onValueChange = { appName = it },
-                    label = { Text("App Name") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Spacer(Modifier.height(10.dp))
-                OutlinedTextField(
-                    value = packageName,
-                    onValueChange = { packageName = it },
-                    label = { Text("Package Name") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                if (ui.errorMessage.isNotBlank()) {
-                    Spacer(Modifier.height(8.dp))
-                    Text(ui.errorMessage, color = CrimsonError)
-                }
-                if (ui.statusMessage.isNotBlank()) {
-                    Spacer(Modifier.height(8.dp))
-                    Text(ui.statusMessage, color = EmeraldGreen)
-                }
-                Spacer(Modifier.height(14.dp))
-                GradientButton(
-                    text = if (ui.isBusy) "Generating Gradle Project..." else "Generate Android Project",
-                    icon = Icons.Default.Language,
-                    enabled = !ui.isBusy && websiteUrl.isNotBlank() && appName.isNotBlank(),
-                    accentStart = EmeraldGreen,
-                    accentEnd = CyanBlue,
-                    onClick = { vm.convertWebToApk(appName, packageName, websiteUrl) },
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-            if (ui.selectedProject?.sourceType == "web_to_apk") {
-                NeonGlowCard(glowColor = CyanBlue, modifier = Modifier.fillMaxWidth()) {
-                    Text("Generated Project: ${ui.selectedProject?.name}", style = MaterialTheme.typography.titleMedium)
-                    if (ui.selectedRepo == null) {
-                        Text("Select the exact GitHub repository and branch for this website app. The generated Gradle project will be committed under that repository's android/ folder.", fontSize = 12.sp, color = TextSecondary)
-                        Spacer(Modifier.height(6.dp))
-                        if (!ui.githubConnected) {
-                            GradientButton("Connect GitHub", onClick = { onNavigate("github_connect") }, modifier = Modifier.fillMaxWidth())
-                            Spacer(Modifier.height(6.dp))
+        LazyColumn(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            item {
+                NeonGlowCard(glowColor = EmeraldGreen, modifier = Modifier.fillMaxWidth()) {
+                    OutlinedTextField(
+                        value = websiteUrl,
+                        onValueChange = { websiteUrl = it },
+                        label = { Text("Website URL (https://...)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedTextField(
+                        value = appName,
+                        onValueChange = { appName = it },
+                        label = { Text("App Name") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedTextField(
+                        value = packageName,
+                        onValueChange = { packageName = it },
+                        label = { Text("Package Name") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .size(52.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(CardDark)
+                                .border(1.dp, CyanBlue.copy(alpha = 0.5f), RoundedCornerShape(12.dp)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            val bmp = ui.iconPreviewBitmap
+                            if (customIconUri != null && bmp != null) {
+                                Image(bmp.asImageBitmap(), contentDescription = "Custom App Icon", modifier = Modifier.fillMaxSize())
+                            } else {
+                                Icon(Icons.Default.Image, contentDescription = null, tint = CyanBlue, modifier = Modifier.size(24.dp))
+                            }
                         }
-                        GradientButton("Choose Target Repository", onClick = { onNavigate("repo_browser") }, accentStart = CyanBlue, accentEnd = ElectricPurple, modifier = Modifier.fillMaxWidth())
-                    } else {
-                        Text("Target Repo: ${ui.selectedRepo?.full_name} • ${ui.selectedBranch}", fontSize = 12.sp, color = EmeraldGreen)
-                        Spacer(Modifier.height(6.dp))
-                        GradientButton("Push Android Project to GitHub", enabled = !ui.isBusy, onClick = { vm.pushSelectedProjectToGitHub() }, modifier = Modifier.fillMaxWidth())
-                        Spacer(Modifier.height(6.dp))
-                        OutlinedButton(onClick = { onNavigate("repo_browser") }, modifier = Modifier.fillMaxWidth()) { Text("Change Repository", color = CyanBlue) }
+                        OutlinedButton(
+                            onClick = { iconPicker.launch(arrayOf("image/png", "image/jpeg", "image/webp")) },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(if (customIconUri == null) "Pick Custom App Icon (Optional)" else "Change Custom Icon", color = CyanBlue, fontSize = 12.sp)
+                        }
                     }
-                    Spacer(Modifier.height(6.dp))
-                    OutlinedButton(onClick = { onNavigate("build_config") }, modifier = Modifier.fillMaxWidth()) {
-                        Text("Configure & Trigger Build", color = NeonOrange)
+                    Text("Auto-fetches the website's favicon if skipped, or creates a crisp gradient letter icon.", fontSize = 10.sp, color = TextSecondary)
+                    if (ui.errorMessage.isNotBlank()) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(ui.errorMessage, color = CrimsonError)
+                    }
+                    if (ui.statusMessage.isNotBlank()) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(ui.statusMessage, color = EmeraldGreen)
+                    }
+                    Spacer(Modifier.height(14.dp))
+                    GradientButton(
+                        text = if (ui.isBusy) "Generating Gradle Project..." else "Generate Android Project",
+                        icon = Icons.Default.Language,
+                        enabled = !ui.isBusy && websiteUrl.isNotBlank() && appName.isNotBlank(),
+                        accentStart = EmeraldGreen,
+                        accentEnd = CyanBlue,
+                        onClick = { vm.convertWebToApk(appName, packageName, websiteUrl, customIconUri) },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+            item {
+                if (ui.selectedProject?.sourceType == "web_to_apk") {
+                    NeonGlowCard(glowColor = CyanBlue, modifier = Modifier.fillMaxWidth()) {
+                        Text("Generated Project: ${ui.selectedProject?.name}", style = MaterialTheme.typography.titleMedium)
+                        if (ui.selectedRepo == null) {
+                            Text("Select the exact GitHub repository and branch for this website app. The generated Gradle project will be committed under that repository's android/ folder.", fontSize = 12.sp, color = TextSecondary)
+                            Spacer(Modifier.height(6.dp))
+                            if (!ui.githubConnected) {
+                                GradientButton("Connect GitHub", onClick = { onNavigate("github_connect") }, modifier = Modifier.fillMaxWidth())
+                                Spacer(Modifier.height(6.dp))
+                            }
+                            GradientButton("Choose Target Repository", onClick = { onNavigate("repo_browser") }, accentStart = CyanBlue, accentEnd = ElectricPurple, modifier = Modifier.fillMaxWidth())
+                        } else {
+                            Text("Target Repo: ${ui.selectedRepo?.full_name} • ${ui.selectedBranch}", fontSize = 12.sp, color = EmeraldGreen)
+                            Spacer(Modifier.height(6.dp))
+                            GradientButton("Push Android Project to GitHub", enabled = !ui.isBusy, onClick = { vm.pushSelectedProjectToGitHub() }, modifier = Modifier.fillMaxWidth())
+                            Spacer(Modifier.height(6.dp))
+                            OutlinedButton(onClick = { onNavigate("repo_browser") }, modifier = Modifier.fillMaxWidth()) { Text("Change Repository", color = CyanBlue) }
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(onClick = { onNavigate("file_explorer") }, modifier = Modifier.weight(1f)) {
+                                Text("Browse Files", color = CyanBlue, fontSize = 12.sp)
+                            }
+                            OutlinedButton(onClick = { onNavigate("build_config") }, modifier = Modifier.weight(1f)) {
+                                Text("Build Config", color = NeonOrange, fontSize = 12.sp)
+                            }
+                        }
                     }
                 }
             }
-            OutlinedButton(onClick = { onNavigate("import_html") }, modifier = Modifier.fillMaxWidth()) {
-                Text("Or Import Local index.html / HTML ZIP", color = TextPrimary)
+            item {
+                OutlinedButton(onClick = { onNavigate("import_html") }, modifier = Modifier.fillMaxWidth()) {
+                    Text("Or Import Local index.html / HTML ZIP", color = TextPrimary)
+                }
             }
         }
     }

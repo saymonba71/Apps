@@ -22,6 +22,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.widget.Toast
+import androidx.compose.ui.platform.LocalContext
 import com.smfta.appsbuild.ui.theme.*
 import com.smfta.appsbuild.ui.viewmodel.MainViewModel
 
@@ -284,6 +289,16 @@ fun SystemDiagnosticsScreen(vm: MainViewModel, onBack: () -> Unit) {
             }
         }
         LazyColumn(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (ui.githubRateLimitInfo.isNotBlank()) {
+                item {
+                    NeonGlowCard(glowColor = CyanBlue, modifier = Modifier.fillMaxWidth()) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Text("GitHub API Rate Limit", style = MaterialTheme.typography.titleMedium)
+                            StatusBadge(ui.githubRateLimitInfo, CyanBlue)
+                        }
+                    }
+                }
+            }
             items(ui.diagnosticChecks) { check ->
                 val color = when (check.status) {
                     "PASS" -> EmeraldGreen
@@ -338,8 +353,26 @@ fun SigningManagerScreen(vm: MainViewModel, onBack: () -> Unit) {
                         modifier = Modifier.fillMaxWidth()
                     )
                     if (ui.signingKeystoreName.isNotBlank()) {
+                        val ctx = LocalContext.current
                         Spacer(Modifier.height(8.dp))
                         Text("Saved privately: ${ui.signingKeystoreName}", color = EmeraldGreen, fontSize = 12.sp)
+                        Spacer(Modifier.height(6.dp))
+                        OutlinedButton(
+                            onClick = {
+                                val b64 = vm.getKeystoreBase64()
+                                if (b64 != null) {
+                                    val cb = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                    cb.setPrimaryClip(ClipData.newPlainText("ANDROID_KEYSTORE_BASE64", b64))
+                                    Toast.makeText(ctx, "Base64 copied! Paste ONLY into GitHub Secrets → ANDROID_KEYSTORE_BASE64", Toast.LENGTH_LONG).show()
+                                } else {
+                                    Toast.makeText(ctx, "Local keystore file not found.", Toast.LENGTH_SHORT).show()
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Copy Base64 (ANDROID_KEYSTORE_BASE64)", color = CyanBlue, fontSize = 12.sp)
+                        }
+                        Spacer(Modifier.height(6.dp))
                         OutlinedButton(onClick = { vm.clearSigningKeystore() }, modifier = Modifier.fillMaxWidth()) { Text("Remove Local Keystore", color = CrimsonError) }
                     }
                     if (ui.errorMessage.isNotBlank()) Text(ui.errorMessage, color = CrimsonError, fontSize = 12.sp)

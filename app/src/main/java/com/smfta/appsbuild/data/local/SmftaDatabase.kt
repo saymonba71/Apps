@@ -15,7 +15,7 @@ import androidx.room.RoomDatabase
         RepairPatchEntity::class,
         AiProviderEntity::class
     ],
-    version = 5,
+    version = 6,
     exportSchema = false
 )
 abstract class SmftaDatabase : RoomDatabase() {
@@ -50,6 +50,13 @@ abstract class SmftaDatabase : RoomDatabase() {
                 db.execSQL("CREATE TABLE IF NOT EXISTS ai_providers (id TEXT NOT NULL PRIMARY KEY, name TEXT NOT NULL, providerType TEXT NOT NULL, baseUrl TEXT NOT NULL, modelName TEXT NOT NULL, createdAt INTEGER NOT NULL)")
             }
         }
+        private val MIGRATION_5_6 = object : androidx.room.migration.Migration(5, 6) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE projects ADD COLUMN fileCount INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE projects ADD COLUMN folderCount INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE projects ADD COLUMN extractedSizeBytes INTEGER NOT NULL DEFAULT 0")
+            }
+        }
         @Volatile
         private var INSTANCE: SmftaDatabase? = null
 
@@ -59,7 +66,7 @@ abstract class SmftaDatabase : RoomDatabase() {
                     context.applicationContext,
                     SmftaDatabase::class.java,
                     "smfta_apps_build.db"
-                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5).build().also { INSTANCE = it }
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6).build().also { INSTANCE = it }
             }
         }
     }

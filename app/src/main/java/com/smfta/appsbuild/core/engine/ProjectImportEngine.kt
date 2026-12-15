@@ -17,7 +17,10 @@ data class ImportResult(
     val isGradleProject: Boolean,
     val isHtmlProject: Boolean,
     val sizeBytes: Long,
-    val summary: String
+    val summary: String,
+    val fileCount: Int = 0,
+    val folderCount: Int = 0,
+    val extractedSizeBytes: Long = 0L
 )
 
 class ProjectImportEngine(private val context: Context) {
@@ -263,6 +266,27 @@ class ProjectImportEngine(private val context: Context) {
                 summary = "HTML file imported and ready for Live Preview."
             }
 
+            val stats = if (ext == "zip") {
+                val rootDir = File(resolvedLocalPath)
+                var fCount = 0
+                var dCount = 0
+                var bCount = 0L
+                if (rootDir.isDirectory) {
+                    rootDir.walkTopDown().forEach { entry ->
+                        if (entry != rootDir) {
+                            if (entry.isDirectory) dCount++
+                            else if (entry.isFile) {
+                                fCount++
+                                bCount += entry.length()
+                            }
+                        }
+                    }
+                }
+                Triple(fCount, dCount, bCount)
+            } else {
+                Triple(1, 0, totalBytes)
+            }
+
             ImportResult(
                 id = id,
                 name = safeFileName.substringBeforeLast('.'),
@@ -272,7 +296,10 @@ class ProjectImportEngine(private val context: Context) {
                 isGradleProject = isGradle,
                 isHtmlProject = isHtml,
                 sizeBytes = totalBytes,
-                summary = summary
+                summary = if (ext == "zip") "$summary • ${stats.first} files, ${stats.second} folders" else summary,
+                fileCount = stats.first,
+                folderCount = stats.second,
+                extractedSizeBytes = stats.third
             )
         }
     }

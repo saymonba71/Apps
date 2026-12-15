@@ -179,7 +179,7 @@ jobs:
         if: ${'$'}{{ inputs.build_type == 'debug_apk' }}
         shell: bash
         working-directory: ${'$'}{{ steps.project.outputs.root }}
-        run: gradle --no-daemon --stacktrace --console=plain assembleDebug
+        run: gradle --no-daemon --build-cache --parallel --stacktrace --console=plain assembleDebug
 
       - name: Build release APK
         if: ${'$'}{{ inputs.build_type == 'release_apk' }}
@@ -189,7 +189,7 @@ jobs:
           KEYSTORE_PASSWORD: ${'$'}{{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${'$'}{{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${'$'}{{ secrets.KEY_PASSWORD }}
-        run: gradle --no-daemon --stacktrace --console=plain assembleRelease
+        run: gradle --no-daemon --build-cache --parallel --stacktrace --console=plain assembleRelease
 
       - name: Build release AAB
         if: ${'$'}{{ inputs.build_type == 'release_aab' }}
@@ -199,7 +199,7 @@ jobs:
           KEYSTORE_PASSWORD: ${'$'}{{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${'$'}{{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${'$'}{{ secrets.KEY_PASSWORD }}
-        run: gradle --no-daemon --stacktrace --console=plain bundleRelease
+        run: gradle --no-daemon --build-cache --parallel --stacktrace --console=plain bundleRelease
 
       - name: Collect artifacts
         id: collect

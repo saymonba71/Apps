@@ -87,6 +87,8 @@ fun SmftaBrandHeader(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .statusBarsPadding()
+            .displayCutoutPadding()
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -112,11 +114,11 @@ fun SmftaBrandHeader(
             )
             Text("Build • Deploy • Grow", fontSize = 11.sp, color = TextSecondary)
         }
-        Box(modifier = Modifier.size(42.dp)) {
+        Box(modifier = Modifier.size(48.dp)) {
             IconButton(
                 onClick = onNotificationsClick,
                 modifier = Modifier
-                    .size(40.dp)
+                    .size(44.dp)
                     .align(Alignment.Center)
                     .clip(CircleShape)
                     .background(CardDark.copy(alpha = 0.85f))
@@ -367,6 +369,8 @@ fun SmftaTopBar(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .statusBarsPadding()
+            .displayCutoutPadding()
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -374,7 +378,7 @@ fun SmftaTopBar(
             IconButton(
                 onClick = onBack,
                 modifier = Modifier
-                    .size(40.dp)
+                    .size(44.dp)
                     .clip(CircleShape)
                     .background(CardDark.copy(alpha = 0.9f))
                     .border(1.dp, BorderSubtle, CircleShape)

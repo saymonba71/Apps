@@ -25,9 +25,14 @@ import com.smfta.appsbuild.data.remote.*
 import com.smfta.appsbuild.work.GitHubBuildQueueWorker
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -35,6 +40,7 @@ import java.io.File
 import java.security.MessageDigest
 import java.time.Instant
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 
@@ -84,7 +90,13 @@ data class UiState(
     val githubConnected: Boolean = false,
     val repairReport: ProjectRepairReport? = null,
     val autoRepairAttempts: Int = 0,
-    val availableAiModels: List<String> = emptyList()
+    val availableAiModels: List<String> = emptyList(),
+    val syncProgress: Float = 0f,
+    val activeBuildSteps: List<GitHubJobStep> = emptyList(),
+    val projectsDiskBytes: Long = 0L,
+    val artifactsDiskBytes: Long = 0L,
+    val tempCacheBytes: Long = 0L,
+    val githubRateLimitInfo: String = ""
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -180,7 +192,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _ui.update { it.copy(isBusy = true, errorMessage = "", statusMessage = "") }
             val result = withContext(Dispatchers.IO) { importEngine.importFromUri(uri, expectedType) }
             result.onSuccess { res ->
-                val entity = ProjectEntity(res.id, res.name, res.sourceType, res.packageName, res.localPath, isGradleProject = res.isGradleProject, isHtmlProject = res.isHtmlProject, sizeBytes = res.sizeBytes)
+                val entity = ProjectEntity(
+                    id = res.id,
+                    name = res.name,
+                    sourceType = res.sourceType,
+                    packageName = res.packageName,
+                    localPath = res.localPath,
+                    isGradleProject = res.isGradleProject,
+                    isHtmlProject = res.isHtmlProject,
+                    sizeBytes = res.sizeBytes,
+                    fileCount = res.fileCount,
+                    folderCount = res.folderCount,
+                    extractedSizeBytes = res.extractedSizeBytes
+                )
                 db.projectDao().upsert(entity)
                 db.notificationDao().insert(NotificationEntity("ntf_${UUID.randomUUID().toString().take(8)}", "Imported ${res.name}", res.summary, "import"))
                 _ui.update { it.copy(isBusy = false, selectedProject = entity, statusMessage = res.summary) }
@@ -409,27 +433,60 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val totalBytes = files.sumOf { it.length() }
         require(totalBytes <= 80L * 1024L * 1024L) { "Project source exceeds the 80 MB safe GitHub API upload limit. Push it with Git instead." }
         val ref = withContext(Dispatchers.IO) { github.branchRef(bearer, owner, repo, branch) }
-        val treeEntries = mutableListOf<GitHubTreeEntry>()
-        files.forEachIndexed { index, file ->
-            require(file.length() <= 45L * 1024L * 1024L) { "${file.name} exceeds the 45 MB per-file upload limit." }
-            val isWorkflow = suppliedWorkflow != null && file.canonicalFile == suppliedWorkflow!!.canonicalFile
-            val relative = if (isWorkflow) {
-                ".github/workflows/$BUILD_WORKFLOW_FILE"
-            } else {
-                "android/${file.relativeTo(sourceRoot).invariantSeparatorsPath}"
-            }
-            val hash = withContext(Dispatchers.IO) { gitBlobSha(file) }
-            val exists = withContext(Dispatchers.IO) { remoteBlobExists(bearer, owner, repo, relative, ref.`object`.sha, hash) }
-            val blobSha = if (exists) hash else {
-                val encoded = Base64.encodeToString(file.readBytes(), Base64.NO_WRAP)
-                withContext(Dispatchers.IO) { github.createBlob(bearer, owner, repo, GitHubBlobRequest(encoded)).sha }
-            }
-            treeEntries += GitHubTreeEntry(relative, mode = if (file.name == "gradlew") "100755" else "100644", sha = blobSha)
-            _ui.update { it.copy(statusMessage = "Syncing project files to GitHub: ${index + 1}/${files.size}") }
+        val commitSha = ref.`object`.sha
+        // Fetch remote tree ONCE (recursive=1) to skip unchanged files without N+1 API calls
+        val remoteShaMap: Map<String, String> = withContext(Dispatchers.IO) {
+            runCatching {
+                github.getTree(bearer, owner, repo, commitSha, recursive = 1).tree
+                    .filter { it.type == "blob" }
+                    .associate { it.path to it.sha }
+            }.getOrDefault(emptyMap())
         }
-        val tree = withContext(Dispatchers.IO) { github.createTree(bearer, owner, repo, GitHubTreeRequest(ref.`object`.sha, treeEntries)) }
-        val commit = withContext(Dispatchers.IO) { github.createCommit(bearer, owner, repo, GitHubCommitRequest("SMFTA Apps Build: add/update ${project.name}", tree.sha, listOf(ref.`object`.sha))) }
+
+        val total = files.size
+        val doneCounter = AtomicInteger(0)
+        val skippedCounter = AtomicInteger(0)
+        val semaphore = Semaphore(6)
+        _ui.update { it.copy(syncProgress = 0f, statusMessage = "Comparing $total files with GitHub…") }
+
+        val treeEntries: List<GitHubTreeEntry> = coroutineScope {
+            files.map { file ->
+                async(Dispatchers.IO) {
+                    require(file.length() <= 45L * 1024L * 1024L) { "${file.name} exceeds the 45 MB per-file upload limit." }
+                    val isWorkflow = suppliedWorkflow != null && file.canonicalFile == suppliedWorkflow!!.canonicalFile
+                    val relative = if (isWorkflow) {
+                        ".github/workflows/$BUILD_WORKFLOW_FILE"
+                    } else {
+                        "android/${file.relativeTo(sourceRoot).invariantSeparatorsPath}"
+                    }
+                    val localHash = gitBlobSha(file)
+                    val remoteHash = remoteShaMap[relative]
+                    val blobSha = if (remoteHash != null && remoteHash.equals(localHash, ignoreCase = true)) {
+                        skippedCounter.incrementAndGet()
+                        localHash
+                    } else {
+                        semaphore.withPermit {
+                            val encoded = Base64.encodeToString(file.readBytes(), Base64.NO_WRAP)
+                            github.createBlob(bearer, owner, repo, GitHubBlobRequest(encoded)).sha
+                        }
+                    }
+                    val done = doneCounter.incrementAndGet()
+                    val skipped = skippedCounter.get()
+                    _ui.update {
+                        it.copy(
+                            syncProgress = done.toFloat() / total.coerceAtLeast(1),
+                            statusMessage = "Syncing to GitHub: $done/$total ($skipped unchanged)"
+                        )
+                    }
+                    GitHubTreeEntry(relative, mode = if (file.name == "gradlew") "100755" else "100644", sha = blobSha)
+                }
+            }.awaitAll()
+        }
+
+        val tree = withContext(Dispatchers.IO) { github.createTree(bearer, owner, repo, GitHubTreeRequest(commitSha, treeEntries)) }
+        val commit = withContext(Dispatchers.IO) { github.createCommit(bearer, owner, repo, GitHubCommitRequest("SMFTA Apps Build: add/update ${project.name}", tree.sha, listOf(commitSha))) }
         withContext(Dispatchers.IO) { github.updateBranch(bearer, owner, repo, branch, GitHubUpdateRefRequest(commit.sha, false)) }
+        _ui.update { it.copy(syncProgress = 1f) }
         return commit.sha
     }
 
@@ -596,26 +653,48 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun refreshActiveBuild() {
+    fun refreshActiveBuild(forceLogs: Boolean = false) {
         val current = _ui.value.activeBuild ?: return
         viewModelScope.launch {
             runCatching {
                 val token = githubToken(); val (owner, repo) = repoParts(current.github_repo)
                 withContext(Dispatchers.IO) {
                     val run = github.run(auth(token), owner, repo, current.github_run_id)
-                    val logText = runCatching { readLogsZip(github.logs(auth(token), owner, repo, current.github_run_id).bytes()) }.getOrDefault(_ui.value.activeBuildLogs)
-                    val savedArtifacts = db.artifactDao().getAllOnce()
-                    val arts = github.artifacts(auth(token), owner, repo, current.github_run_id).artifacts.filterNot { it.expired }.map { remote ->
-                        val saved = savedArtifacts.firstOrNull { it.id == remote.id.toString() }
-                        ArtifactDto(remote.id.toString(), "gh_${current.github_run_id}", remote.name, if (remote.name.contains("aab", true)) "aab" else "apk", remote.archiveDownloadUrl, saved?.sha256.orEmpty(), saved?.signingStatus ?: "UNVERIFIED", saved?.verified ?: false, remote.size_in_bytes)
+                    val isCompleted = run.status.equals("completed", ignoreCase = true)
+                    val steps = runCatching {
+                        github.runJobs(auth(token), owner, repo, current.github_run_id)
+                            .jobs.firstOrNull()?.steps.orEmpty()
+                    }.getOrDefault(_ui.value.activeBuildSteps)
+                    // Avoid hitting /logs every 5s while QUEUED/IN_PROGRESS (GitHub returns 404 until completion)
+                    val logText = if (isCompleted || forceLogs) {
+                        runCatching { readLogsZip(github.logs(auth(token), owner, repo, current.github_run_id).bytes()) }
+                            .getOrDefault(_ui.value.activeBuildLogs)
+                    } else {
+                        _ui.value.activeBuildLogs
                     }
-                    Triple(run, logText, arts)
+                    val savedArtifacts = db.artifactDao().getAllOnce()
+                    val arts = if (isCompleted || forceLogs) {
+                        github.artifacts(auth(token), owner, repo, current.github_run_id).artifacts.filterNot { it.expired }.map { remote ->
+                            val saved = savedArtifacts.firstOrNull { it.id == remote.id.toString() }
+                            ArtifactDto(remote.id.toString(), "gh_${current.github_run_id}", remote.name, if (remote.name.contains("aab", true)) "aab" else "apk", remote.archiveDownloadUrl, saved?.sha256.orEmpty(), saved?.signingStatus ?: "UNVERIFIED", saved?.verified ?: false, remote.size_in_bytes)
+                        }
+                    } else {
+                        _ui.value.activeArtifacts
+                    }
+                    listOf(run, logText, arts, steps)
                 }
-            }.onSuccess { (run, logs, arts) ->
+            }.onSuccess { result ->
+                val run = result[0] as GitHubWorkflowRun
+                val logs = result[1] as String
+                @Suppress("UNCHECKED_CAST")
+                val arts = result[2] as List<ArtifactDto>
+                @Suppress("UNCHECKED_CAST")
+                val steps = result[3] as List<GitHubJobStep>
                 val job = run.toBuildJob(current.github_repo, current.github_branch, current.build_type, current.project_name, current.package_name.orEmpty(), current.version_name.orEmpty(), current.version_code?.toString() ?: "1")
+                    .copy(steps = steps.map { s -> BuildStepDto(s.number, s.name, if (s.status == "completed") (s.conclusion ?: "success").uppercase() else s.status.uppercase()) })
                 db.buildDao().upsert(job.toBuildEntity(logs))
                 arts.forEach { a -> db.artifactDao().upsert(ArtifactEntity(a.id, a.build_id, a.name, a.artifact_type, a.download_url, sizeBytes = a.size_bytes, verified = a.verified, sha256 = a.sha256, signingStatus = a.signing_status)) }
-                _ui.update { it.copy(activeBuild = job, activeBuildLogs = logs, activeArtifacts = arts) }
+                _ui.update { it.copy(activeBuild = job, activeBuildLogs = logs, activeArtifacts = arts, activeBuildSteps = steps) }
                 if (job.status in setOf("SUCCESS", "FAILURE", "CANCELLED")) {
                     pollingJob?.cancel()
                     if (_ui.value.repairBuildResult == "IN_PROGRESS") {
@@ -791,10 +870,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
     fun markNotificationsRead() { viewModelScope.launch { db.notificationDao().markAllRead() } }
 
-    fun convertWebToApk(appName: String, packageName: String, websiteUrl: String, onDone: () -> Unit = {}) {
+    fun convertWebToApk(appName: String, packageName: String, websiteUrl: String, customIconUri: Uri? = null, onDone: () -> Unit = {}) {
         viewModelScope.launch {
-            _ui.update { it.copy(isBusy = true, errorMessage = "", statusMessage = "Generating a native Android WebView Gradle project…") }
-            runCatching { withContext(Dispatchers.IO) { generateWebViewProject(appName, packageName, websiteUrl) } }
+            _ui.update { it.copy(isBusy = true, errorMessage = "", statusMessage = "Generating a native Android WebView Gradle project & app icon…") }
+            runCatching { withContext(Dispatchers.IO) { generateWebViewProject(appName, packageName, websiteUrl, customIconUri) } }
                 .onSuccess { (project, dir) ->
                     db.projectDao().upsert(project)
                     _ui.update {
@@ -806,7 +885,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             workflowInstalled = null,
                             buildAppName = appName,
                             buildPackageName = packageName,
-                            statusMessage = "Generated Android Gradle project for your link at ${dir.absolutePath}. Choose the exact GitHub repository you want to link, then push & build."
+                            statusMessage = "Generated Android project (${project.fileCount} files) at ${dir.absolutePath}. Choose the exact GitHub repository to link, then push & build."
                         )
                     }
                     onDone()
@@ -906,7 +985,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
 
-    private fun generateWebViewProject(appName: String, packageName: String, rawUrl: String): Pair<ProjectEntity, File> {
+    private fun generateWebViewProject(appName: String, packageName: String, rawUrl: String, customIconUri: Uri? = null): Pair<ProjectEntity, File> {
         val trimmedInput = rawUrl.trim()
         val normalizedUrl = when {
             trimmedInput.startsWith("https://", ignoreCase = true) -> trimmedInput
@@ -1024,16 +1103,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             """.trimIndent() + "\n"
         )
+        val resDir = File(root, "app/src/main/res").apply { mkdirs() }
+        val iconResult = AppIconGenerator.generateIcons(
+            context = app,
+            resDir = resDir,
+            appName = appName,
+            websiteUrl = normalizedUrl,
+            customIconUri = customIconUri
+        )
+
         val manifestXml = """
             <?xml version="1.0" encoding="utf-8"?>
             <manifest xmlns:android="http://schemas.android.com/apk/res/android">
                 <uses-permission android:name="android.permission.INTERNET" />
+                <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
                 <application
                     android:allowBackup="false"
+                    android:icon="@mipmap/ic_launcher"
+                    android:roundIcon="@mipmap/ic_launcher_round"
                     android:label="$safeLabel"
                     android:supportsRtl="true"
+                    android:theme="@style/Theme.AppCompat.DayNight.NoActionBar"
                     android:usesCleartextTraffic="false">
-                    <activity android:name=".MainActivity" android:exported="true">
+                    <activity
+                        android:name=".MainActivity"
+                        android:exported="true"
+                        android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout">
                         <intent-filter>
                             <action android:name="android.intent.action.MAIN" />
                             <category android:name="android.intent.category.LAUNCHER" />
@@ -1046,28 +1141,111 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val generatedActivity = """
             package $packageName
 
+            import android.annotation.SuppressLint
+            import android.content.Intent
+            import android.net.Uri
             import android.os.Bundle
+            import android.webkit.CookieManager
+            import android.webkit.WebChromeClient
+            import android.webkit.WebResourceError
+            import android.webkit.WebResourceRequest
+            import android.webkit.WebSettings
             import android.webkit.WebView
             import android.webkit.WebViewClient
+            import android.widget.FrameLayout
+            import androidx.activity.OnBackPressedCallback
             import androidx.appcompat.app.AppCompatActivity
+            import androidx.core.view.ViewCompat
+            import androidx.core.view.WindowInsetsCompat
 
             class MainActivity : AppCompatActivity() {
+                private lateinit var web: WebView
+                private val startUrl = "$safeKotlinUrl"
+
+                @SuppressLint("SetJavaScriptEnabled")
                 override fun onCreate(savedInstanceState: Bundle?) {
                     super.onCreate(savedInstanceState)
-                    val web = WebView(this)
-                    web.webViewClient = WebViewClient()
-                    web.settings.javaScriptEnabled = true
-                    web.settings.domStorageEnabled = true
-                    web.settings.allowFileAccess = false
-                    web.settings.allowContentAccess = false
-                    web.settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                    setContentView(web)
-                    web.loadUrl("$safeKotlinUrl")
+                    val container = FrameLayout(this)
+                    ViewCompat.setOnApplyWindowInsetsListener(container) { view, insets ->
+                        val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+                        view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+                        insets
+                    }
+
+                    web = WebView(this).apply {
+                        settings.javaScriptEnabled = true
+                        settings.domStorageEnabled = true
+                        settings.databaseEnabled = true
+                        settings.useWideViewPort = true
+                        settings.loadWithOverviewMode = true
+                        settings.setSupportZoom(false)
+                        settings.allowFileAccess = false
+                        settings.allowContentAccess = false
+                        settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                        CookieManager.getInstance().setAcceptCookie(true)
+                        CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                        webChromeClient = WebChromeClient()
+                        webViewClient = object : WebViewClient() {
+                            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                                val uri = request.url ?: return false
+                                val scheme = uri.scheme?.lowercase().orEmpty()
+                                if (scheme == "http" || scheme == "https") return false
+                                runCatching {
+                                    startActivity(Intent(Intent.ACTION_VIEW, uri))
+                                }
+                                return true
+                            }
+
+                            override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
+                                if (!request.isForMainFrame) return
+                                val retryHtml = "<html><body style='background:#0b0d12;color:#f5f7fb;font-family:sans-serif;text-align:center;padding:48px 24px;'>" +
+                                    "<h2>Connection Problem</h2>" +
+                                    "<p style='color:#9ca3af;'>Unable to load page. Check your internet connection.</p>" +
+                                    "<button onclick=\"window.location.href='" + startUrl + "'\" style='background:#ff7a00;color:#fff;border:none;border-radius:10px;padding:12px 24px;font-size:15px;font-weight:bold;margin-top:16px;'>Retry</button>" +
+                                    "</body></html>"
+                                view.loadDataWithBaseURL(null, retryHtml, "text/html", "UTF-8", null)
+                            }
+                        }
+                        loadUrl(startUrl)
+                    }
+
+                    container.addView(web, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+                    setContentView(container)
+
+                    onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+                        override fun handleOnBackPressed() {
+                            if (web.canGoBack()) web.goBack() else finish()
+                        }
+                    })
                 }
             }
         """.trimIndent() + "\n"
         File(appDir, "MainActivity.kt").writeText(generatedActivity)
-        val entity = ProjectEntity(id, appName, "web_to_apk", packageName, root.absolutePath, isGradleProject = true, isHtmlProject = true)
+        var fCount = 0
+        var dCount = 0
+        var bCount = 0L
+        root.walkTopDown().forEach { entry ->
+            if (entry != root) {
+                if (entry.isDirectory) dCount++
+                else if (entry.isFile) {
+                    fCount++
+                    bCount += entry.length()
+                }
+            }
+        }
+        val entity = ProjectEntity(
+            id = id,
+            name = appName,
+            sourceType = "web_to_apk",
+            packageName = packageName,
+            localPath = root.absolutePath,
+            isGradleProject = true,
+            isHtmlProject = true,
+            sizeBytes = bCount,
+            fileCount = fCount,
+            folderCount = dCount,
+            extractedSizeBytes = bCount
+        )
         return entity to root
     }
 
@@ -1100,7 +1278,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 refreshActiveBuild()
                 val status = _ui.value.activeBuild?.status ?: break
                 if (status in setOf("SUCCESS", "FAILURE", "CANCELLED")) break
-                delay(7000)
+                delay(5000)
             }
         }
     }
@@ -1196,7 +1374,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 DiagnosticCheckDto("Persistent Build Queue", "PASS", "Room-backed queue and WorkManager scheduler are available."),
                 DiagnosticCheckDto("Internet Permission", "PASS", "Android INTERNET permission declared.")
             )
-            if (githubConfigured) runCatching { withContext(Dispatchers.IO) { github.user(auth(githubToken())) } }.onSuccess { checks[2] = DiagnosticCheckDto("GitHub API", "PASS", "Authenticated as @${it.login}.") }.onFailure { checks[2] = DiagnosticCheckDto("GitHub API", "FAIL", githubError(it)) }
+            if (githubConfigured) {
+                runCatching {
+                    val bearer = auth(githubToken())
+                    val user = withContext(Dispatchers.IO) { github.user(bearer) }
+                    val rate = runCatching { withContext(Dispatchers.IO) { github.rateLimit(bearer).resources?.core } }.getOrNull()
+                    user to rate
+                }.onSuccess { (user, rate) ->
+                    val rateLabel = if (rate != null && rate.limit > 0) " • Rate limit: ${rate.remaining}/${rate.limit}" else ""
+                    checks[2] = DiagnosticCheckDto("GitHub API", "PASS", "Authenticated as @${user.login}$rateLabel")
+                    if (rate != null) {
+                        _ui.update { it.copy(githubRateLimitInfo = "${rate.remaining}/${rate.limit} remaining") }
+                    }
+                }.onFailure { checks[2] = DiagnosticCheckDto("GitHub API", "FAIL", githubError(it)) }
+            }
             if (driveConnected) runCatching {
                 val account = GoogleSignIn.getLastSignedInAccount(app) ?: error("Google account not found.")
                 val access = withContext(Dispatchers.IO) { GoogleAuthUtil.getToken(app, account.account ?: error("Google account missing"), "oauth2:${GoogleDriveAuth.DRIVE_SCOPE_FILE} ${GoogleDriveAuth.DRIVE_SCOPE_APPDATA}") }
@@ -1207,6 +1398,55 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 .onSuccess { checks[4] = DiagnosticCheckDto("AI Provider API", "PASS", "Active provider returned: ${it.take(80)}") }
                 .onFailure { checks[4] = DiagnosticCheckDto("AI Provider API", "FAIL", it.message ?: "AI provider request failed.") }
             _ui.update { it.copy(isBusy = false, diagnosticChecks = checks) }
+        }
+    }
+
+    fun deleteArtifact(artifact: ArtifactEntity) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                if (artifact.localPath.isNotBlank()) {
+                    runCatching { File(artifact.localPath).delete() }
+                }
+                db.artifactDao().deleteById(artifact.id)
+            }
+            refreshStorageStats()
+            _ui.update { it.copy(statusMessage = "Deleted artifact ${artifact.name}.") }
+        }
+    }
+
+    fun getKeystoreBase64(): String? {
+        val name = _ui.value.signingKeystoreName.ifBlank { return null }
+        val file = File(app.filesDir, "signing/$name")
+        if (!file.isFile) return null
+        return runCatching { Base64.encodeToString(file.readBytes(), Base64.NO_WRAP) }.getOrNull()
+    }
+
+    fun refreshStorageStats() {
+        viewModelScope.launch {
+            val (projBytes, artBytes, cacheBytes) = withContext(Dispatchers.IO) {
+                fun dirSize(f: File): Long = if (!f.exists()) 0L else f.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+                Triple(
+                    dirSize(File(app.filesDir, "projects")) + dirSize(File(app.filesDir, "generated-projects")),
+                    dirSize(File(app.filesDir, "artifacts")),
+                    dirSize(app.cacheDir)
+                )
+            }
+            _ui.update { it.copy(projectsDiskBytes = projBytes, artifactsDiskBytes = artBytes, tempCacheBytes = cacheBytes) }
+        }
+    }
+
+    fun clearTempCache() {
+        viewModelScope.launch {
+            val freed = withContext(Dispatchers.IO) {
+                var bytes = 0L
+                app.cacheDir.listFiles()?.forEach { child ->
+                    bytes += if (child.isDirectory) child.walkTopDown().filter { it.isFile }.sumOf { it.length() } else child.length()
+                    child.deleteRecursively()
+                }
+                bytes
+            }
+            refreshStorageStats()
+            _ui.update { it.copy(statusMessage = "Cleared ${freed / 1024} KB temporary cache.") }
         }
     }
 
@@ -1301,6 +1541,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             result.onSuccess { root ->
                 val safePkg = packageName.trim().ifBlank { project.packageName }
                 val safeName = appName.trim().ifBlank { project.name }
+                var fCount = 0
+                var dCount = 0
+                var bCount = 0L
+                root.walkTopDown().forEach { entry ->
+                    if (entry != root) {
+                        if (entry.isDirectory) dCount++
+                        else if (entry.isFile) {
+                            fCount++
+                            bCount += entry.length()
+                        }
+                    }
+                }
                 val generated = ProjectEntity(
                     id = "html_apk_${UUID.randomUUID().toString().take(8)}",
                     name = safeName,
@@ -1309,7 +1561,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     localPath = root.absolutePath,
                     isGradleProject = true,
                     isHtmlProject = true,
-                    sizeBytes = root.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+                    sizeBytes = bCount,
+                    fileCount = fCount,
+                    folderCount = dCount,
+                    extractedSizeBytes = bCount
                 )
                 db.projectDao().upsert(generated)
                 _ui.update {
@@ -1786,7 +2041,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     } else if (sourceType != "github") {
                         restoredPath = ""
                     }
-                    db.projectDao().upsert(ProjectEntity(id, name, sourceType, x.optString("packageName"), restoredPath, x.optString("githubRepo"), x.optString("githubBranch", "main"), x.optBoolean("isGradleProject"), x.optBoolean("isHtmlProject"), x.optLong("sizeBytes"), x.optLong("createdAt")))
+                    db.projectDao().upsert(
+                        ProjectEntity(
+                            id = id,
+                            name = name,
+                            sourceType = sourceType,
+                            packageName = x.optString("packageName"),
+                            localPath = restoredPath,
+                            githubRepo = x.optString("githubRepo"),
+                            githubBranch = x.optString("githubBranch", "main"),
+                            isGradleProject = x.optBoolean("isGradleProject"),
+                            isHtmlProject = x.optBoolean("isHtmlProject"),
+                            sizeBytes = x.optLong("sizeBytes"),
+                            fileCount = x.optInt("fileCount", 0),
+                            folderCount = x.optInt("folderCount", 0),
+                            extractedSizeBytes = x.optLong("extractedSizeBytes", 0L),
+                            createdAt = x.optLong("createdAt")
+                        )
+                    )
                 }
                 val existingBuilds = db.buildDao().getAllOnce().map { it.id }.toSet()
                 val buildsJson = json.optJSONArray("builds") ?: JSONArray()

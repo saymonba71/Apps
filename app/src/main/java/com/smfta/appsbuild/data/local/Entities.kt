@@ -16,6 +16,9 @@ data class ProjectEntity(
     val isGradleProject: Boolean = false,
     val isHtmlProject: Boolean = false,
     val sizeBytes: Long = 0L,
+    @ColumnInfo(defaultValue = "0") val fileCount: Int = 0,
+    @ColumnInfo(defaultValue = "0") val folderCount: Int = 0,
+    @ColumnInfo(defaultValue = "0") val extractedSizeBytes: Long = 0L,
     val createdAt: Long = System.currentTimeMillis()
 )
 

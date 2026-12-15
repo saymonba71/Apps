@@ -65,6 +65,34 @@ fun OverviewDashboardScreen(
             contentPadding = PaddingValues(top = 6.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            // Live Active Build Banner
+            ui.activeBuild?.let { ab ->
+                item {
+                    val bColor = when (ab.status.uppercase()) {
+                        "SUCCESS" -> EmeraldGreen
+                        "FAILURE", "CANCELLED" -> CrimsonError
+                        else -> CyanBlue
+                    }
+                    NeonSpectrumCard(
+                        startColor = bColor,
+                        endColor = ElectricPurple,
+                        onClick = { onNavigate("live_build_logs") },
+                        contentPadding = PaddingValues(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                            Icon(Icons.Default.RocketLaunch, contentDescription = null, tint = bColor, modifier = Modifier.size(22.dp))
+                            Spacer(Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Active Build • ${ab.project_name}", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("Run #${ab.github_run_id} • ${ab.github_branch}", fontSize = 11.sp, color = TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            StatusBadge(ab.status, bColor)
+                        }
+                    }
+                }
+            }
+
             // Simple Hero Card
             item {
                 GlassCard(
@@ -106,6 +134,59 @@ fun OverviewDashboardScreen(
                 }
             }
 
+            // Quick Resume Card for active or most recent project
+            val resumeProject = ui.selectedProject ?: projects.firstOrNull()
+            if (resumeProject != null) {
+                item {
+                    NeonSpectrumCard(
+                        startColor = EmeraldGreen,
+                        endColor = CyanBlue,
+                        contentPadding = PaddingValues(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                            Icon(Icons.Default.FolderOpen, contentDescription = null, tint = EmeraldGreen, modifier = Modifier.size(22.dp))
+                            Spacer(Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Quick Resume: ${resumeProject.name}", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(
+                                    "${resumeProject.sourceType.uppercase()} • ${resumeProject.fileCount} files • ${resumeProject.packageName}",
+                                    fontSize = 10.sp,
+                                    color = TextSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            OutlinedButton(
+                                onClick = {
+                                    vm.selectProject(resumeProject)
+                                    onNavigate("file_explorer")
+                                },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Default.Description, contentDescription = null, tint = CyanBlue, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Files", color = CyanBlue, fontSize = 12.sp)
+                            }
+                            GradientButton(
+                                text = "Build",
+                                icon = Icons.Default.RocketLaunch,
+                                accentStart = NeonOrangeGlow,
+                                accentEnd = ElectricPurple,
+                                onClick = {
+                                    vm.selectProject(resumeProject)
+                                    onNavigate("build_apk")
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
+            }
+
             // Compact 4-Stat Strip
             item {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
@@ -127,17 +208,20 @@ fun OverviewDashboardScreen(
             // Clean Primary Actions List
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    HomeFeatureTile("Build Studio (Auto)", "Auto-push, workflow & APK build", Icons.Default.CloudUpload, CyanBlue, Modifier.fillMaxWidth()) {
+                    HomeFeatureTile("Build Studio (Auto)", "10-stage pipeline, sync & APK build", Icons.Default.CloudUpload, CyanBlue, Modifier.fillMaxWidth()) {
                         onNavigate("build_apk")
                     }
                     HomeFeatureTile("AI Auto-Fixer", "Before/After diff & auto-rebuild", Icons.Default.AutoFixHigh, ElectricPurple, Modifier.fillMaxWidth()) {
                         onNavigate("ai_fixer")
                     }
-                    HomeFeatureTile("Website / HTML to APK", "Online URL or offline HTML bundle", Icons.Default.Language, EmeraldGreen, Modifier.fillMaxWidth()) {
+                    HomeFeatureTile("Website / HTML to APK", "Online URL, custom icon or offline HTML", Icons.Default.Language, EmeraldGreen, Modifier.fillMaxWidth()) {
                         onNavigate("website_to_apk")
                     }
+                    HomeFeatureTile("All Systems Hub", "Browse all 30+ tools in one place", Icons.Default.Apps, NeonGold, Modifier.fillMaxWidth()) {
+                        onNavigate("systems_hub")
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                        HomeFeatureTile("APK Library", "Verified APKs", Icons.Default.Inventory2, NeonMagenta, Modifier.weight(1f)) {
+                        HomeFeatureTile("APK Library", "Install & share", Icons.Default.Inventory2, NeonMagenta, Modifier.weight(1f)) {
                             onNavigate("apk_library")
                         }
                         HomeFeatureTile("APK Tools", "Inspect cert", Icons.Default.Build, NeonOrangeGlow, Modifier.weight(1f)) {

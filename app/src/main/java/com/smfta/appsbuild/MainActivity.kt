@@ -8,7 +8,9 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import com.google.android.gms.auth.api.signin.GoogleSignIn
 import com.smfta.appsbuild.data.drive.GoogleDriveAuth
+import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.*
@@ -29,7 +31,10 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        enableEdgeToEdge()
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+        )
         setContent {
             SmftaTheme {
                 val vm: MainViewModel = viewModel()
@@ -60,6 +65,7 @@ class MainActivity : ComponentActivity() {
 
                 Scaffold(
                     containerColor = GraphiteBlack,
+                    contentWindowInsets = WindowInsets(0, 0, 0, 0),
                     bottomBar = {
                         if (showBottomBar) {
                             SmftaBottomNavBar(
@@ -133,6 +139,8 @@ class MainActivity : ComponentActivity() {
                         composable(Screen.SystemDiagnostics.route) { SystemDiagnosticsScreen(vm, goBack) }
                         composable(Screen.SecurityCenter.route) { SecurityCenterScreen(vm, goBack, navigateTo) }
                         composable(Screen.SigningManager.route) { SigningManagerScreen(vm, goBack) }
+                        composable(Screen.ProjectFileExplorer.route) { ProjectFileExplorerScreen(vm, goBack, navigateTo) }
+                        composable(Screen.SystemsHub.route) { SystemsHubScreen(vm, goBack, navigateTo) }
                     }
                 }
             }

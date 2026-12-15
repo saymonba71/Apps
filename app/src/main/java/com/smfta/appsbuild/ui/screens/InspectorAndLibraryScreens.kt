@@ -16,8 +16,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import android.content.Intent
+import androidx.core.content.FileProvider
+import androidx.compose.ui.platform.LocalContext
 import com.smfta.appsbuild.ui.theme.*
 import com.smfta.appsbuild.ui.viewmodel.MainViewModel
+import java.io.File
 
 @Composable
 fun ApkInspectorScreen(vm: MainViewModel, onBack: () -> Unit) {
@@ -129,6 +133,12 @@ fun ProjectLibraryScreen(vm: MainViewModel, onBack: () -> Unit, onNavigate: (Str
                         }
                         Row {
                             IconButton(onClick = {
+                                vm.selectProject(project)
+                                onNavigate("file_explorer")
+                            }) {
+                                Icon(Icons.Default.FolderOpen, contentDescription = "Browse Files", tint = EmeraldGreen)
+                            }
+                            IconButton(onClick = {
                                 renameTargetId = project.id
                                 renameText = project.name
                             }) {
@@ -165,16 +175,51 @@ fun ProjectLibraryScreen(vm: MainViewModel, onBack: () -> Unit, onNavigate: (Str
 @Composable
 fun ApkLibraryScreen(vm: MainViewModel, onBack: () -> Unit) {
     val artifacts by vm.artifacts.collectAsState()
+    val context = LocalContext.current
     Column(modifier = Modifier.fillMaxSize().background(GraphiteBlack)) {
         SmftaTopBar("APK / AAB Library", "${artifacts.count { it.verified }} Verified • ${artifacts.size} Total", onBack = onBack)
         LazyColumn(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            items(artifacts) { art ->
+            items(artifacts, key = { it.id }) { art ->
+                val localFile = remember(art.localPath) { art.localPath.takeIf { it.isNotBlank() }?.let { File(it) }?.takeIf { it.exists() } }
                 GlassCard(accentColor = EmeraldGreen, modifier = Modifier.fillMaxWidth()) {
                     Text(art.name, style = MaterialTheme.typography.titleMedium)
                     Text("${art.artifactType.uppercase()} • ${art.sizeBytes / 1024} KB", style = MaterialTheme.typography.bodyMedium)
+                    Spacer(Modifier.height(4.dp))
                     StatusBadge(if (art.verified) "VERIFIED • ${art.signingStatus}" else "NOT VERIFIED", if (art.verified) EmeraldGreen else AmberWarning)
                     if (art.sha256.isNotBlank()) Text("SHA-256: ${art.sha256}", fontSize = 10.sp, color = CyanBlue)
                     if (art.localPath.isNotBlank()) Text("Saved: ${art.localPath}", fontSize = 10.sp, color = TextSecondary)
+                    Spacer(Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        if (localFile != null && art.artifactType.equals("apk", true)) {
+                            OutlinedButton(
+                                onClick = { vm.apkDownloader.launchApkInstaller(localFile) },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Install", color = EmeraldGreen, fontSize = 12.sp)
+                            }
+                        }
+                        if (localFile != null) {
+                            OutlinedButton(
+                                onClick = {
+                                    runCatching {
+                                        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", localFile)
+                                        val share = Intent(Intent.ACTION_SEND).apply {
+                                            type = "application/vnd.android.package-archive"
+                                            putExtra(Intent.EXTRA_STREAM, uri)
+                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                        }
+                                        context.startActivity(Intent.createChooser(share, "Share ${art.name}"))
+                                    }
+                                },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Share", color = CyanBlue, fontSize = 12.sp)
+                            }
+                        }
+                        IconButton(onClick = { vm.deleteArtifact(art) }) {
+                            Icon(Icons.Default.Delete, contentDescription = "Delete Artifact", tint = CrimsonError)
+                        }
+                    }
                 }
             }
         }

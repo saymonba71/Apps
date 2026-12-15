@@ -331,6 +331,15 @@ class ProjectRepairEngine(private val context: Context) {
             """.trimIndent()
         )
 
+        val resDir = File(appDir, "src/main/res").apply { mkdirs() }
+        AppIconGenerator.generateIcons(
+            context = context,
+            resDir = resDir,
+            appName = safeName,
+            websiteUrl = null,
+            customIconUri = null
+        )
+
         val manifestDir = File(appDir, "src/main").apply { mkdirs() }
         File(manifestDir, "AndroidManifest.xml").writeText(
             """
@@ -338,13 +347,15 @@ class ProjectRepairEngine(private val context: Context) {
             <manifest xmlns:android="http://schemas.android.com/apk/res/android">
                 <application
                     android:allowBackup="true"
+                    android:icon="@mipmap/ic_launcher"
+                    android:roundIcon="@mipmap/ic_launcher_round"
                     android:label="@string/app_name"
                     android:supportsRtl="true"
                     android:theme="@style/Theme.AppCompat.DayNight.NoActionBar">
                     <activity
                         android:name=".MainActivity"
                         android:exported="true"
-                        android:configChanges="orientation|screenSize|keyboardHidden">
+                        android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout">
                         <intent-filter>
                             <action android:name="android.intent.action.MAIN" />
                             <category android:name="android.intent.category.LAUNCHER" />
@@ -365,7 +376,11 @@ class ProjectRepairEngine(private val context: Context) {
             import android.webkit.WebChromeClient
             import android.webkit.WebView
             import android.webkit.WebViewClient
+            import android.widget.FrameLayout
+            import androidx.activity.OnBackPressedCallback
             import androidx.appcompat.app.AppCompatActivity
+            import androidx.core.view.ViewCompat
+            import androidx.core.view.WindowInsetsCompat
 
             class MainActivity : AppCompatActivity() {
                 private lateinit var webView: WebView
@@ -373,21 +388,32 @@ class ProjectRepairEngine(private val context: Context) {
                 @SuppressLint("SetJavaScriptEnabled")
                 override fun onCreate(savedInstanceState: Bundle?) {
                     super.onCreate(savedInstanceState)
+                    val container = FrameLayout(this)
+                    ViewCompat.setOnApplyWindowInsetsListener(container) { view, insets ->
+                        val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+                        view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+                        insets
+                    }
                     webView = WebView(this).apply {
                         settings.javaScriptEnabled = true
                         settings.domStorageEnabled = true
+                        settings.databaseEnabled = true
                         settings.allowFileAccess = true
                         settings.allowContentAccess = true
+                        settings.useWideViewPort = true
+                        settings.loadWithOverviewMode = true
                         webViewClient = WebViewClient()
                         webChromeClient = WebChromeClient()
                         loadUrl("file:///android_asset/www/index.html")
                     }
-                    setContentView(webView)
-                }
+                    container.addView(webView, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+                    setContentView(container)
 
-                @Deprecated("Deprecated in Java")
-                override fun onBackPressed() {
-                    if (webView.canGoBack()) webView.goBack() else super.onBackPressed()
+                    onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+                        override fun handleOnBackPressed() {
+                            if (webView.canGoBack()) webView.goBack() else finish()
+                        }
+                    })
                 }
             }
             """.trimIndent()

@@ -35,4 +35,6 @@ sealed class Screen(val route: String, val title: String) {
     data object SystemDiagnostics : Screen("system_diagnostics", "System Diagnostics")
     data object SecurityCenter : Screen("security_center", "Security Center")
     data object SigningManager : Screen("signing_manager", "Signing Manager")
+    data object ProjectFileExplorer : Screen("file_explorer", "Project File Explorer")
+    data object SystemsHub : Screen("systems_hub", "All Systems Hub")
 }

@@ -65,6 +65,29 @@ data class GitHubBlobResponse(val sha: String)
 data class GitHubTreeEntry(val path: String, val mode: String = "100644", val type: String = "blob", val sha: String)
 data class GitHubTreeRequest(val base_tree: String, val tree: List<GitHubTreeEntry>)
 data class GitHubTreeResponse(val sha: String)
+data class GitHubRemoteTreeItem(val path: String, val mode: String = "100644", val type: String = "blob", val sha: String, val size: Long = 0L)
+data class GitHubRecursiveTreeResponse(val sha: String, val tree: List<GitHubRemoteTreeItem> = emptyList(), val truncated: Boolean = false)
+data class GitHubJobsResponse(val total_count: Int = 0, val jobs: List<GitHubJob> = emptyList())
+data class GitHubJob(
+    val id: Long,
+    val name: String,
+    val status: String,
+    val conclusion: String? = null,
+    @SerializedName("started_at") val startedAt: String? = null,
+    @SerializedName("completed_at") val completedAt: String? = null,
+    val steps: List<GitHubJobStep> = emptyList()
+)
+data class GitHubJobStep(
+    val name: String,
+    val status: String,
+    val conclusion: String? = null,
+    val number: Int,
+    @SerializedName("started_at") val startedAt: String? = null,
+    @SerializedName("completed_at") val completedAt: String? = null
+)
+data class GitHubRateLimitCore(val limit: Int = 0, val remaining: Int = 0, val reset: Long = 0L, val used: Int = 0)
+data class GitHubRateLimitResources(val core: GitHubRateLimitCore? = null)
+data class GitHubRateLimitResponse(val resources: GitHubRateLimitResources? = null)
 data class GitHubCommitRequest(val message: String, val tree: String, val parents: List<String>)
 data class GitHubCommitResponse(val sha: String)
 data class GitHubUpdateRefRequest(val sha: String, val force: Boolean = false)
@@ -78,13 +101,16 @@ interface GitHubApi {
     @POST("repos/{owner}/{repo}/actions/workflows/{workflow_id}/dispatches") suspend fun dispatch(@Header("Authorization") auth: String, @Path("owner") owner: String, @Path("repo") repo: String, @Path("workflow_id") workflowId: String, @Body body: GitHubDispatchInput, @Header("Accept") accept: String = ACCEPT): Response<Unit>
     @GET("repos/{owner}/{repo}/actions/workflows/{workflow_id}/runs") suspend fun runs(@Header("Authorization") auth: String, @Path("owner") owner: String, @Path("repo") repo: String, @Path("workflow_id") workflowId: String, @Header("Accept") accept: String = ACCEPT, @Query("branch") branch: String? = null, @Query("per_page") perPage: Int = 20): GitHubRunsResponse
     @GET("repos/{owner}/{repo}/actions/runs/{run_id}") suspend fun run(@Header("Authorization") auth: String, @Path("owner") owner: String, @Path("repo") repo: String, @Path("run_id") runId: Long, @Header("Accept") accept: String = ACCEPT): GitHubWorkflowRun
+    @GET("repos/{owner}/{repo}/actions/runs/{run_id}/jobs") suspend fun runJobs(@Header("Authorization") auth: String, @Path("owner") owner: String, @Path("repo") repo: String, @Path("run_id") runId: Long, @Header("Accept") accept: String = ACCEPT): GitHubJobsResponse
     @POST("repos/{owner}/{repo}/actions/runs/{run_id}/cancel") suspend fun cancelRun(@Header("Authorization") auth: String, @Path("owner") owner: String, @Path("repo") repo: String, @Path("run_id") runId: Long, @Header("Accept") accept: String = ACCEPT): Response<Unit>
     @GET("repos/{owner}/{repo}/actions/runs/{run_id}/logs") suspend fun logs(@Header("Authorization") auth: String, @Path("owner") owner: String, @Path("repo") repo: String, @Path("run_id") runId: Long, @Header("Accept") accept: String = "application/vnd.github+json"): ResponseBody
     @GET("repos/{owner}/{repo}/actions/runs/{run_id}/artifacts") suspend fun artifacts(@Header("Authorization") auth: String, @Path("owner") owner: String, @Path("repo") repo: String, @Path("run_id") runId: Long, @Header("Accept") accept: String = ACCEPT): GitHubArtifactsResponse
+    @GET("rate_limit") suspend fun rateLimit(@Header("Authorization") auth: String, @Header("Accept") accept: String = ACCEPT): GitHubRateLimitResponse
     @GET suspend fun download(@Url url: String, @Header("Authorization") auth: String, @Header("Accept") accept: String = "application/vnd.github+json"): ResponseBody
     @GET("repos/{owner}/{repo}/contents/{path}") suspend fun content(@Header("Authorization") auth: String, @Path("owner") owner: String, @Path("repo") repo: String, @Path(value="path", encoded=true) path: String, @Query("ref") ref: String? = null, @Header("Accept") accept: String = ACCEPT): GitHubContent
     @PUT("repos/{owner}/{repo}/contents/{path}") suspend fun putContent(@Header("Authorization") auth: String, @Path("owner") owner: String, @Path("repo") repo: String, @Path(value="path", encoded=true) path: String, @Body body: GitHubFileCommitRequest, @Header("Accept") accept: String = ACCEPT): GitHubFileCommitResponse
     @POST("repos/{owner}/{repo}/git/blobs") suspend fun createBlob(@Header("Authorization") auth: String, @Path("owner") owner: String, @Path("repo") repo: String, @Body body: GitHubBlobRequest, @Header("Accept") accept: String = ACCEPT): GitHubBlobResponse
+    @GET("repos/{owner}/{repo}/git/trees/{tree_sha}") suspend fun getTree(@Header("Authorization") auth: String, @Path("owner") owner: String, @Path("repo") repo: String, @Path("tree_sha") treeSha: String, @Query("recursive") recursive: Int = 1, @Header("Accept") accept: String = ACCEPT): GitHubRecursiveTreeResponse
     @POST("repos/{owner}/{repo}/git/trees") suspend fun createTree(@Header("Authorization") auth: String, @Path("owner") owner: String, @Path("repo") repo: String, @Body body: GitHubTreeRequest, @Header("Accept") accept: String = ACCEPT): GitHubTreeResponse
     @POST("repos/{owner}/{repo}/git/commits") suspend fun createCommit(@Header("Authorization") auth: String, @Path("owner") owner: String, @Path("repo") repo: String, @Body body: GitHubCommitRequest, @Header("Accept") accept: String = ACCEPT): GitHubCommitResponse
     @PATCH("repos/{owner}/{repo}/git/refs/heads/{branch}") suspend fun updateBranch(@Header("Authorization") auth: String, @Path("owner") owner: String, @Path("repo") repo: String, @Path("branch") branch: String, @Body body: GitHubUpdateRefRequest, @Header("Accept") accept: String = ACCEPT): GitHubCreateRef
