@@ -1104,6 +1104,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             """.trimIndent() + "\n"
         )
         val resDir = File(root, "app/src/main/res").apply { mkdirs() }
+        val valuesDir = File(resDir, "values").apply { mkdirs() }
+        File(valuesDir, "strings.xml").writeText(
+            """
+            <?xml version="1.0" encoding="utf-8"?>
+            <resources>
+                <string name="app_name">$safeLabel</string>
+            </resources>
+            """.trimIndent() + "\n"
+        )
+        File(valuesDir, "themes.xml").writeText(
+            """
+            <?xml version="1.0" encoding="utf-8"?>
+            <resources>
+                <style name="Theme.SmftaWebApp" parent="Theme.AppCompat.DayNight.NoActionBar">
+                    <item name="android:windowBackground">#0B0D12</item>
+                    <item name="android:colorBackground">#0B0D12</item>
+                </style>
+            </resources>
+            """.trimIndent() + "\n"
+        )
         val iconResult = AppIconGenerator.generateIcons(
             context = app,
             resDir = resDir,
@@ -1119,15 +1139,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
                 <application
                     android:allowBackup="false"
+                    android:hardwareAccelerated="true"
                     android:icon="@mipmap/ic_launcher"
                     android:roundIcon="@mipmap/ic_launcher_round"
-                    android:label="$safeLabel"
+                    android:label="@string/app_name"
                     android:supportsRtl="true"
-                    android:theme="@style/Theme.AppCompat.DayNight.NoActionBar"
+                    android:theme="@style/Theme.SmftaWebApp"
                     android:usesCleartextTraffic="false">
                     <activity
                         android:name=".MainActivity"
                         android:exported="true"
+                        android:windowSoftInputMode="adjustResize"
                         android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout">
                         <intent-filter>
                             <action android:name="android.intent.action.MAIN" />
@@ -1143,80 +1165,227 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
             import android.annotation.SuppressLint
             import android.content.Intent
-            import android.net.Uri
+            import android.graphics.Color
+            import android.os.Build
             import android.os.Bundle
+            import android.view.Gravity
+            import android.view.ViewGroup
             import android.webkit.CookieManager
+            import android.webkit.RenderProcessGoneDetail
             import android.webkit.WebChromeClient
             import android.webkit.WebResourceError
             import android.webkit.WebResourceRequest
             import android.webkit.WebSettings
             import android.webkit.WebView
             import android.webkit.WebViewClient
+            import android.widget.Button
             import android.widget.FrameLayout
+            import android.widget.LinearLayout
+            import android.widget.TextView
             import androidx.activity.OnBackPressedCallback
             import androidx.appcompat.app.AppCompatActivity
             import androidx.core.view.ViewCompat
             import androidx.core.view.WindowInsetsCompat
 
             class MainActivity : AppCompatActivity() {
-                private lateinit var web: WebView
+                private var web: WebView? = null
+                private lateinit var container: FrameLayout
                 private val startUrl = "$safeKotlinUrl"
 
-                @SuppressLint("SetJavaScriptEnabled")
                 override fun onCreate(savedInstanceState: Bundle?) {
                     super.onCreate(savedInstanceState)
-                    val container = FrameLayout(this)
+                    container = FrameLayout(this).apply {
+                        setBackgroundColor(Color.parseColor("#0B0D12"))
+                    }
                     ViewCompat.setOnApplyWindowInsetsListener(container) { view, insets ->
-                        val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+                        val bars = insets.getInsets(
+                            WindowInsetsCompat.Type.systemBars() or
+                                WindowInsetsCompat.Type.displayCutout() or
+                                WindowInsetsCompat.Type.ime()
+                        )
                         view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
                         insets
                     }
+                    setContentView(container)
 
-                    web = WebView(this).apply {
-                        settings.javaScriptEnabled = true
-                        settings.domStorageEnabled = true
-                        settings.databaseEnabled = true
-                        settings.useWideViewPort = true
-                        settings.loadWithOverviewMode = true
-                        settings.setSupportZoom(false)
-                        settings.allowFileAccess = false
-                        settings.allowContentAccess = false
-                        settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                        CookieManager.getInstance().setAcceptCookie(true)
-                        CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
-                        webChromeClient = WebChromeClient()
-                        webViewClient = object : WebViewClient() {
+                    onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+                        override fun handleOnBackPressed() {
+                            val currentWeb = web
+                            if (currentWeb != null && currentWeb.canGoBack()) {
+                                currentWeb.goBack()
+                            } else {
+                                finish()
+                            }
+                        }
+                    })
+
+                    initWebView(startUrl)
+                }
+
+                @SuppressLint("SetJavaScriptEnabled")
+                private fun initWebView(urlToLoad: String) {
+                    container.removeAllViews()
+                    destroyWebView()
+
+                    val webView = try {
+                        WebView(this)
+                    } catch (t: Throwable) {
+                        showFallbackError("WebView could not start on this device. Please update Android System WebView from Google Play.")
+                        return
+                    }
+
+                    try {
+                        webView.setBackgroundColor(Color.parseColor("#0B0D12"))
+                        webView.settings.apply {
+                            javaScriptEnabled = true
+                            domStorageEnabled = true
+                            databaseEnabled = true
+                            useWideViewPort = true
+                            loadWithOverviewMode = true
+                            setSupportZoom(false)
+                            javaScriptCanOpenWindowsAutomatically = true
+                            setSupportMultipleWindows(false)
+                            allowFileAccess = false
+                            allowContentAccess = false
+                            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                        }
+                        runCatching {
+                            CookieManager.getInstance().apply {
+                                setAcceptCookie(true)
+                                setAcceptThirdPartyCookies(webView, true)
+                            }
+                        }
+                        webView.webChromeClient = WebChromeClient()
+                        webView.webViewClient = object : WebViewClient() {
                             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                                 val uri = request.url ?: return false
                                 val scheme = uri.scheme?.lowercase().orEmpty()
-                                if (scheme == "http" || scheme == "https") return false
+                                if (scheme == "http" || scheme == "https" || scheme == "about" || scheme == "blob" || scheme == "data") {
+                                    return false
+                                }
                                 runCatching {
-                                    startActivity(Intent(Intent.ACTION_VIEW, uri))
+                                    val intent = if (scheme == "intent") {
+                                        Intent.parseUri(uri.toString(), Intent.URI_INTENT_SCHEME).apply {
+                                            addCategory(Intent.CATEGORY_BROWSABLE)
+                                            component = null
+                                            selector = null
+                                        }
+                                    } else {
+                                        Intent(Intent.ACTION_VIEW, uri)
+                                    }
+                                    startActivity(intent)
                                 }
                                 return true
                             }
 
                             override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
                                 if (!request.isForMainFrame) return
+                                val failedUrl = request.url?.toString().orEmpty()
+                                if (failedUrl.startsWith("about:")) return
+                                val safeHref = startUrl
+                                    .replace("\\", "\\\\")
+                                    .replace("'", "\\'")
+                                    .replace("\"", "&quot;")
                                 val retryHtml = "<html><body style='background:#0b0d12;color:#f5f7fb;font-family:sans-serif;text-align:center;padding:48px 24px;'>" +
                                     "<h2>Connection Problem</h2>" +
                                     "<p style='color:#9ca3af;'>Unable to load page. Check your internet connection.</p>" +
-                                    "<button onclick=\"window.location.href='" + startUrl + "'\" style='background:#ff7a00;color:#fff;border:none;border-radius:10px;padding:12px 24px;font-size:15px;font-weight:bold;margin-top:16px;'>Retry</button>" +
+                                    "<button onclick=\"window.location.href='" + safeHref + "'\" style='background:#ff7a00;color:#fff;border:none;border-radius:10px;padding:12px 24px;font-size:15px;font-weight:bold;margin-top:16px;'>Retry</button>" +
                                     "</body></html>"
-                                view.loadDataWithBaseURL(null, retryHtml, "text/html", "UTF-8", null)
+                                runCatching {
+                                    view.loadDataWithBaseURL(null, retryHtml, "text/html", "UTF-8", null)
+                                }
+                            }
+
+                            override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                    val lastUrl = runCatching { view.url }.getOrNull().orEmpty().ifBlank { startUrl }
+                                    container.post {
+                                        if (!isFinishing && !isDestroyed) {
+                                            initWebView(lastUrl)
+                                        }
+                                    }
+                                    return true
+                                }
+                                return false
                             }
                         }
-                        loadUrl(startUrl)
+
+                        web = webView
+                        container.addView(
+                            webView,
+                            FrameLayout.LayoutParams(
+                                FrameLayout.LayoutParams.MATCH_PARENT,
+                                FrameLayout.LayoutParams.MATCH_PARENT
+                            )
+                        )
+                        webView.loadUrl(urlToLoad)
+                    } catch (t: Throwable) {
+                        destroyWebView()
+                        showFallbackError("Unable to load website. Please tap Retry.")
                     }
+                }
 
-                    container.addView(web, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
-                    setContentView(container)
+                private fun showFallbackError(message: String) {
+                    container.removeAllViews()
+                    val box = LinearLayout(this).apply {
+                        orientation = LinearLayout.VERTICAL
+                        gravity = Gravity.CENTER
+                        setPadding(64, 64, 64, 64)
+                    }
+                    val title = TextView(this).apply {
+                        text = "Unable to Open Page"
+                        textSize = 20f
+                        setTextColor(Color.WHITE)
+                        gravity = Gravity.CENTER
+                    }
+                    val desc = TextView(this).apply {
+                        text = message
+                        textSize = 14f
+                        setTextColor(Color.parseColor("#9CA3AF"))
+                        gravity = Gravity.CENTER
+                        setPadding(0, 24, 0, 40)
+                    }
+                    val retry = Button(this).apply {
+                        text = "Retry"
+                        setTextColor(Color.WHITE)
+                        setBackgroundColor(Color.parseColor("#FF7A00"))
+                        setOnClickListener { initWebView(startUrl) }
+                    }
+                    box.addView(title)
+                    box.addView(desc)
+                    box.addView(retry)
+                    container.addView(
+                        box,
+                        FrameLayout.LayoutParams(
+                            FrameLayout.LayoutParams.MATCH_PARENT,
+                            FrameLayout.LayoutParams.MATCH_PARENT
+                        )
+                    )
+                }
 
-                    onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
-                        override fun handleOnBackPressed() {
-                            if (web.canGoBack()) web.goBack() else finish()
-                        }
-                    })
+                private fun destroyWebView() {
+                    val current = web ?: return
+                    web = null
+                    runCatching {
+                        current.stopLoading()
+                        (current.parent as? ViewGroup)?.removeView(current)
+                        current.destroy()
+                    }
+                }
+
+                override fun onResume() {
+                    super.onResume()
+                    runCatching { web?.onResume() }
+                }
+
+                override fun onPause() {
+                    runCatching { web?.onPause() }
+                    super.onPause()
+                }
+
+                override fun onDestroy() {
+                    destroyWebView()
+                    super.onDestroy()
                 }
             }
         """.trimIndent() + "\n"
@@ -2179,5 +2348,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         ZipInputStream(bytes.inputStream()).use { zip -> while (true) { val entry = zip.nextEntry ?: break; if (!entry.isDirectory && entry.name.endsWith(".txt", true)) { lines.append("\n--- ").append(entry.name).append(" ---\n"); lines.append(zip.readBytes().toString(Charsets.UTF_8)) }; zip.closeEntry() } }
         return lines.toString().takeLast(200_000)
     }
-    private fun String.xmlEscape() = replace("&", "&amp;").replace("<", "&lt;").replace("\"", "&quot;")
+    private fun String.xmlEscape() = replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace("\"", "&quot;")
+        .replace("'", "\\'")
 }
