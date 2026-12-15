@@ -15,6 +15,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -271,7 +272,7 @@ fun ProjectFileExplorerScreen(vm: MainViewModel, onBack: () -> Unit, onNavigate:
                             item.ext == "xml" -> Icons.Default.Description
                             item.ext == "kts" || item.ext == "gradle" -> Icons.Default.Build
                             item.ext in setOf("html", "htm", "css", "js") -> Icons.Default.Language
-                            else -> Icons.Default.InsertDriveFile
+                            else -> Icons.AutoMirrored.Filled.InsertDriveFile
                         }
                         val iconTint = when {
                             !item.willPush -> TextMuted

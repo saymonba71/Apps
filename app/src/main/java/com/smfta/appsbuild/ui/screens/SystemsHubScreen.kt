@@ -8,6 +8,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ManageSearch
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -95,7 +96,7 @@ fun SystemsHubScreen(vm: MainViewModel, onBack: () -> Unit, onNavigate: (String)
                 listOf(
                     HubItem("AI Auto-Fixer", "Error diagnosis & diff patches", "ai_fixer", Icons.Default.AutoFixHigh, ElectricPurple, if (hasAi) "Ready" else "Needs Setup", if (hasAi) EmeraldGreen else AmberWarning),
                     HubItem("AI Provider Settings", "Gemini, Groq, OpenAI, OpenRouter", "ai_provider_settings", Icons.Default.SmartToy, NeonOrangeGlow, if (hasAi) settings.aiProvider.uppercase() else "Needs Setup", if (hasAi) EmeraldGreen else AmberWarning),
-                    HubItem("APK Inspector", "Manifest, permissions & X.509 cert", "apk_inspector", Icons.Default.ManageSearch, CyanBlue, "Ready", EmeraldGreen),
+                    HubItem("APK Inspector", "Manifest, permissions & X.509 cert", "apk_inspector", Icons.AutoMirrored.Filled.ManageSearch, CyanBlue, "Ready", EmeraldGreen),
                     HubItem("APK Tools", "Inspect APK & AAB binaries", "apk_tools", Icons.Default.Build, NeonOrange, "Ready", EmeraldGreen),
                     HubItem("APK Library", "Install, share & delete APKs", "apk_library", Icons.Default.Inventory2, NeonMagenta, "${artifacts.size} items", CyanBlue),
                     HubItem("Security Center", "Scanner, signing & privacy overview", "security_center", Icons.Default.Security, EmeraldGreen, "Protected", EmeraldGreen),
